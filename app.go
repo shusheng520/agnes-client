@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"agnes-client/api"
 	"agnes-client/diagnostics"
@@ -192,6 +193,29 @@ func (a *App) GetLogs() []logger.Entry {
 
 func (a *App) ClearLogs() {
 	a.log.Clear()
+}
+
+func (a *App) GetApiUrl() string {
+	if a.client == nil {
+		if err := a.ensureClient(); err != nil {
+			return ""
+		}
+	}
+	return a.session.BffPublicBaseURL
+}
+
+func (a *App) GetApiToken() string {
+	if a.client == nil {
+		if err := a.ensureClient(); err != nil {
+			return ""
+		}
+	}
+	return a.session.AccessToken
+}
+
+func (a *App) GetProxyUrl() string {
+	s := a.settings.Load()
+	return fmt.Sprintf("http://localhost:%d/v1", s.ProxyPort)
 }
 
 func truncate(s string, n int) string {

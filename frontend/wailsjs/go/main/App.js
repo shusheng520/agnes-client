@@ -14,8 +14,20 @@ export function ClearLogs() {
   return window['go']['main']['App']['ClearLogs']();
 }
 
+export function GetApiToken() {
+  return window['go']['main']['App']['GetApiToken']();
+}
+
+export function GetApiUrl() {
+  return window['go']['main']['App']['GetApiUrl']();
+}
+
 export function GetLogs() {
   return window['go']['main']['App']['GetLogs']();
+}
+
+export function GetProxyUrl() {
+  return window['go']['main']['App']['GetProxyUrl']();
 }
 
 export function GetSettings() {

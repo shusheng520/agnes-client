@@ -1,28 +1,33 @@
 import { main } from '../../wailsjs/go/models';
-import { RefreshSession, RunDiagnostics } from '../../wailsjs/go/main/App';
-import { useState } from 'react';
+import { RefreshSession, RunDiagnostics, GetApiUrl, GetApiToken } from '../../wailsjs/go/main/App';
+import { useState, useEffect } from 'react';
 
 interface Props {
     session: main.SessionInfo | null;
     loading: boolean;
     error: string;
     onRetry: () => void;
+    onNavigate?: (page: string) => void;
 }
 
-interface CheckResult {
-    name: string;
-    status: string;
-    message: string;
-}
-
-export default function Dashboard({ session, loading, error, onRetry }: Props) {
-    const [checks, setChecks] = useState<CheckResult[] | null>(null);
+export default function Dashboard({ session, loading, error, onRetry, onNavigate }: Props) {
+    const [checks, setChecks] = useState<any[] | null>(null);
     const [checking, setChecking] = useState(false);
+    const [apiUrl, setApiUrl] = useState('');
+    const [apiToken, setApiToken] = useState('');
+    const [copiedField, setCopiedField] = useState('');
+
+    useEffect(() => {
+        if (session) {
+            GetApiUrl().then(setApiUrl).catch(() => {});
+            GetApiToken().then(setApiToken).catch(() => {});
+        }
+    }, [session]);
 
     async function runChecks() {
         setChecking(true);
         try {
-            const results: CheckResult[] = await RunDiagnostics('');
+            const results = await RunDiagnostics('');
             setChecks(results);
         } catch (e: any) {
             setChecks([{ name: '诊断失败', status: 'fail', message: e.message }]);
@@ -30,6 +35,18 @@ export default function Dashboard({ session, loading, error, onRetry }: Props) {
             setChecking(false);
         }
     }
+
+    async function copy(text: string, field: string) {
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopiedField(field);
+            setTimeout(() => setCopiedField(''), 2000);
+        } catch {}
+    }
+
+    const maskedToken = apiToken
+        ? apiToken.substring(0, 20) + '...' + apiToken.substring(apiToken.length - 8)
+        : '';
 
     if (loading) {
         return (
@@ -64,6 +81,7 @@ export default function Dashboard({ session, loading, error, onRetry }: Props) {
                     <button className="btn btn-secondary" onClick={runChecks} disabled={checking}>
                         {checking ? '检测中...' : '运行诊断'}
                     </button>
+                    <button className="btn btn-secondary" onClick={onRetry}>刷新</button>
                 </div>
             </div>
 
@@ -74,15 +92,39 @@ export default function Dashboard({ session, loading, error, onRetry }: Props) {
                 </div>
                 <div className="card">
                     <div className="card-label">邮箱</div>
-                    <div className="card-value">{session?.email || '-'}</div>
+                    <div className="card-value card-value-sm">{session?.email || '-'}</div>
                 </div>
                 <div className="card">
-                    <div className="card-label">API 地址</div>
-                    <div className="card-value card-value-sm">{session?.apiBaseUrl || '-'}</div>
+                    <div className="card-label">用户 ID</div>
+                    <div className="card-value card-value-sm">{session?.userId || '-'}</div>
                 </div>
                 <div className="card">
                     <div className="card-label">状态</div>
                     <div className="card-value status-ok">已连接</div>
+                </div>
+            </div>
+
+            <div className="setting-section" style={{ marginBottom: 16 }}>
+                <div className="setting-section-title">连接信息</div>
+                <div className="copy-row" style={{ marginBottom: 10 }}>
+                    <span className="field-label">API URL</span>
+                    <span className="field-value">{apiUrl || session?.apiBaseUrl || '-'}</span>
+                    <button
+                        className={`btn-copy ${copiedField === 'dashUrl' ? 'copied' : ''}`}
+                        onClick={() => copy(apiUrl || session?.apiBaseUrl || '', 'dashUrl')}
+                    >
+                        {copiedField === 'dashUrl' ? '已复制' : '复制'}
+                    </button>
+                </div>
+                <div className="copy-row">
+                    <span className="field-label">API Key</span>
+                    <span className="field-value" style={{ fontSize: 11 }}>{maskedToken || '(未获取)'}</span>
+                    <button
+                        className={`btn-copy ${copiedField === 'dashToken' ? 'copied' : ''}`}
+                        onClick={() => copy(apiToken, 'dashToken')}
+                    >
+                        {copiedField === 'dashToken' ? '已复制' : '复制'}
+                    </button>
                 </div>
             </div>
 
@@ -108,8 +150,8 @@ export default function Dashboard({ session, loading, error, onRetry }: Props) {
             <div className="section">
                 <h2 className="section-title">快速操作</h2>
                 <div className="quick-actions">
-                    <button className="btn btn-primary" onClick={() => window.location.href = '#/chat'}>开始聊天</button>
-                    <button className="btn btn-secondary" onClick={() => window.location.href = '#/settings'}>设置</button>
+                    <button className="btn btn-primary" onClick={() => onNavigate?.('chat')}>开始聊天</button>
+                    <button className="btn btn-secondary" onClick={() => onNavigate?.('settings')}>设置</button>
                 </div>
             </div>
         </div>

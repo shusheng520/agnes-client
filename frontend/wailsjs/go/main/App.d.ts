@@ -11,7 +11,13 @@ export function ChatStream(arg1:string,arg2:string,arg3:any):Promise<string>;
 
 export function ClearLogs():Promise<void>;
 
+export function GetApiToken():Promise<string>;
+
+export function GetApiUrl():Promise<string>;
+
 export function GetLogs():Promise<Array<logger.Entry>>;
+
+export function GetProxyUrl():Promise<string>;
 
 export function GetSettings():Promise<settings.Settings>;
 

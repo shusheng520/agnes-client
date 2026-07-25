@@ -43,7 +43,7 @@ function App() {
     function renderPage() {
         switch (page) {
             case 'dashboard':
-                return <Dashboard session={session} loading={loading} error={error} onRetry={init} />;
+                return <Dashboard session={session} loading={loading} error={error} onRetry={init} onNavigate={p => setPage(p as Page)} />;
             case 'chat':
                 return <Chat />;
             case 'diagnostics':

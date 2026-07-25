@@ -26,7 +26,7 @@ type ChatMessage struct {
 type ChatRequest struct {
 	Model    string        `json:"model"`
 	Messages []ChatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
+	Stream   bool          `json:"stream,omitempty"`
 	MaxTokens int          `json:"max_tokens,omitempty"`
 }
 
@@ -85,7 +85,6 @@ func (c *Client) ListModels() ([]Model, error) {
 }
 
 func (c *Client) Chat(req ChatRequest) (*ChatResponse, error) {
-	req.Stream = false
 	body, _ := json.Marshal(req)
 
 	r, err := http.NewRequest("POST", c.baseURL+"/chat/completions", bytes.NewReader(body))
