@@ -8,28 +8,32 @@ import (
 	"agnes-client/diagnostics"
 	"agnes-client/extractor"
 	"agnes-client/logger"
+	"agnes-client/proxy"
 	"agnes-client/settings"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type App struct {
-	ctx       context.Context
-	client    *api.Client
-	session   *extractor.Session
-	settings  *settings.Manager
-	log       *logger.Logger
-	checker   *diagnostics.Checker
-	prober    *diagnostics.Prober
+	ctx         context.Context
+	client      *api.Client
+	session     *extractor.Session
+	settings    *settings.Manager
+	log         *logger.Logger
+	checker     *diagnostics.Checker
+	prober      *diagnostics.Prober
+	proxyServer *proxy.Server
 }
 
 func NewApp() *App {
-	return &App{
-		settings: settings.NewManager(),
-		log:      logger.New(1000),
-		checker:  diagnostics.NewChecker(),
-		prober:   diagnostics.NewProber(),
+	a := &App{
+		settings:    settings.NewManager(),
+		log:         logger.New(1000),
+		checker:     diagnostics.NewChecker(),
+		prober:      diagnostics.NewProber(),
 	}
+	a.proxyServer = proxy.New(a.log)
+	return a
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -38,6 +42,13 @@ func (a *App) startup(ctx context.Context) {
 		wailsRuntime.EventsEmit(a.ctx, "log-entry", e)
 	})
 	a.log.Info("应用启动")
+
+	s := a.settings.Load()
+	if s.ProxyEnabled {
+		if err := a.proxyServer.Start(s.ProxyPort); err != nil {
+			a.log.Error("代理启动失败: %v", err)
+		}
+	}
 }
 
 func (a *App) ensureClient() error {
@@ -52,6 +63,7 @@ func (a *App) ensureClient() error {
 	}
 	a.session = session
 	a.client = api.New(session.BffPublicBaseURL, session.AccessToken)
+	a.proxyServer.Update(session.BffPublicBaseURL, session.AccessToken)
 	a.log.Info("凭证提取成功: %s", session.UserInfo.Username)
 	return nil
 }
@@ -143,6 +155,15 @@ func (a *App) UpdateSettings(s *settings.Settings) error {
 		a.log.Error("设置保存失败: %v", err)
 		return err
 	}
+
+	if s.ProxyEnabled {
+		if err := a.proxyServer.Start(s.ProxyPort); err != nil {
+			a.log.Error("代理启动失败: %v", err)
+		}
+	} else {
+		a.proxyServer.Stop()
+	}
+
 	a.log.Info("设置已更新")
 	return nil
 }
