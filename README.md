@@ -1,7 +1,7 @@
 <div align="center">
   <img src="build/appicon.png" width="80" alt="Agnes Client">
   <h1 align="center"><b>Agnes Client</b></h1>
-  <p align="center">An open-source desktop client for Agnes AI models.<br>Auto-extracts credentials from AgnesCode — no manual API key required.</p>
+  <p align="center">开源的 Agnes AI 桌面客户端，自动读取 AgnesCode 登录凭证，开箱即用。</p>
   <p>
     <img src="https://img.shields.io/badge/build-passing-brightgreen">
     <img src="https://img.shields.io/badge/platform-Windows-blue">
@@ -11,113 +11,116 @@
 
 ---
 
-## ✨ Features
+## ✨ 功能
 
-- **Zero‑config auth** — Decrypts AgnesCode's DPAPI + AES-256-GCM session file automatically
-- **Multi‑model chat** — All available models including member‑only, with streaming output
-- **Dashboard** — Account info, API URL, token copy buttons
-- **Diagnostics** — 6 self‑checks (path → Local State → session → DPAPI → decrypt → token validity)
-- **Model probe** — Test every model's availability with latency
-- **Live logs** — Real‑time backend log stream (Info / Warn / Error)
-- **Local proxy** — OpenAI‑compatible proxy at `http://localhost:58968/v1` for other tools
-- **System tray** — Minimize on close, stays running for background proxy
-- **Modern UI** — Glassmorphism design, gradient background, smooth animations, Chinese interface
-
----
-
-## 📋 Prerequisites
-
-**You must install AgnesCode and log in at least once.**
-
-Agnes Client reads the encrypted session stored locally by AgnesCode. It does NOT provide its own login page.
-
-1. Download and install [AgnesCode](https://agnes-ai.com)
-2. Open AgnesCode and sign in (Google / GitHub / email)
-3. Verify you can access models, then close AgnesCode (it does not need to keep running)
+- **零配置认证** — 自动解密 AgnesCode 的 DPAPI + AES-256-GCM 加密会话，无需手动输入 API Key
+- **多模型聊天** — 支持所有可用模型（含会员专享），实时流式输出
+- **仪表盘** — 账号信息、API 地址、Token 一键复制
+- **诊断工具** — 6 项自检（目录 / Local State / 会话文件 / DPAPI / 解密 / Token 有效期）
+- **模型探测** — 逐个测试模型可用性，显示响应延迟
+- **实时日志** — 后端日志实时推送，分级显示
+- **本地代理** — 启动 OpenAI 兼容代理，其他工具可通过 `http://localhost:58968/v1` 复用会话
+- **系统托盘** — 关闭窗口最小化至托盘，后台代理不中断
+- **毛玻璃 UI** — 渐变背景 + 毛玻璃卡片 + 平滑动画，全中文界面
 
 ---
 
-## 📦 Installation
+## 📋 前提条件
 
-### Download prebuilt binary
+**必须先安装 AgnesCode 并至少登录一次。**
 
-Download `agnes-client.exe` from the [Releases](https://github.com/anomalyco/agnes-client/releases) page and run it directly.
+本客户端不提供登录页，而是通过读取 AgnesCode 存储在本地加密会话文件来自动获取认证信息。
 
-### Build from source
+1. 前往 [Agnes AI 官网](https://agnes-ai.com) 下载并安装 **AgnesCode**
+2. 打开 AgnesCode，登录你的账号（Google / GitHub / 邮箱均可）
+3. 确认能正常访问模型后，关闭 AgnesCode（无需保持运行）
+
+---
+
+## 📦 安装
+
+### 下载预编译包
+
+从 [Releases](https://github.com/wuyiliu391-hub/agnes-client/releases) 下载 `agnes-client.exe`，直接运行即可。
+
+### 从源码构建
 
 ```bash
+# 安装 Go 1.21+ 和 Node.js 18+
 go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
-git clone https://github.com/anomalyco/agnes-client.git
+git clone https://github.com/wuyiliu391-hub/agnes-client.git
 cd agnes-client
 wails build
 
-# Output: build/bin/agnes-client.exe (~12 MB)
+# 产物在 build/bin/agnes-client.exe
 ```
 
 ---
 
-## ⚙️ Configuration
+## ⚙️ 配置
 
-Navigate to **Settings** (gear icon in sidebar).
+设置页（左侧导航 → ⚙️ 齿轮图标）提供以下选项：
 
-| Option | Description |
+| 选项 | 说明 |
 |---|---|
-| **AgnesCode path** | Custom path to AgnesCode config directory (default: `%APPDATA%\AgnesCode`) |
-| **API URL** | Current API endpoint, with copy button |
-| **API Key** | Auto‑extracted access token, with copy button |
-| **Local proxy** | Enable to start an OpenAI‑compatible proxy server |
-| **Proxy port** | Default `58968` |
-| **Theme** | Light glassmorphism |
-| **Language** | Chinese |
+| **AgnesCode 路径** | 自定义 AgnesCode 配置目录（默认 `%APPDATA%\AgnesCode`） |
+| **API URL** | 当前 API 地址，带复制按钮 |
+| **API Key** | 自动提取的访问令牌，带复制按钮 |
+| **本地代理** | 启用后监听本地端口，转发 OpenAI 兼容请求 |
+| **代理端口** | 默认 `58968` |
+| **主题** | 浅色玻璃态 |
+| **语言** | 中文 |
 
-### Using the proxy with other tools
+### 其他工具接入
 
-```text
+启用本地代理后，OpenAI 兼容客户端可配置：
+
+```
 API Base URL: http://localhost:58968/v1
-API Key:      (injected automatically, any value works)
+API Key:      (自动注入，任意值即可)
 ```
 
 ---
 
-## 🏗️ Tech Stack
+## 🏗️ 技术栈
 
-| Layer | Technology |
+| 层 | 技术 |
 |---|---|
-| **Desktop framework** | [Wails v2](https://wails.io) (Go → native Windows) |
-| **Backend** | Go — credential extraction, API client, diagnostics, logger, settings |
-| **Frontend** | React 19 + TypeScript + Vite |
-| **Styling** | CSS glassmorphism (backdrop-filter) + gradient + animations |
-| **Encryption** | Windows DPAPI (`CryptUnprotectData`) + AES-256-GCM |
-| **System tray** | [getlantern/systray](https://github.com/getlantern/systray) |
-| **Binary** | Single ~12 MB exe, no runtime dependencies |
+| **桌面框架** | [Wails v2](https://wails.io)（Go → 原生 Windows） |
+| **后端** | Go — 凭证提取、API 客户端、诊断引擎、日志、配置 |
+| **前端** | React 19 + TypeScript + Vite |
+| **样式** | CSS 毛玻璃（backdrop-filter）+ 渐变 + 动画 |
+| **加密** | Windows DPAPI（CryptUnprotectData）+ AES-256-GCM |
+| **系统托盘** | [getlantern/systray](https://github.com/getlantern/systray) |
+| **产物** | 单文件 exe（~12 MB），无额外运行时依赖 |
 
-### Project structure
+### 项目结构
 
 ```
 agnes-client/
-├── main.go                 # Entry point + system tray
-├── app.go                  # Wails bindings (20+ methods)
-├── api/                    # OpenAI-compatible HTTP/SSE client
-├── extractor/              # DPAPI + AES-GCM session decryption
-├── diagnostics/            # Self‑checks + model probing
-├── settings/               # JSON persistent config
-├── logger/                 # Ring‑buffer log + Wails event push
+├── main.go                 # 入口 + 系统托盘
+├── app.go                  # Wails 绑定层（20+ 方法）
+├── api/                    # OpenAI 兼容 HTTP/SSE 客户端
+├── extractor/              # DPAPI + AES-GCM 会话解密
+├── diagnostics/            # 自检 + 模型探测
+├── settings/               # JSON 持久化配置
+├── logger/                 # 环形缓冲日志 + Wails Event 推送
 └── frontend/src/
-    ├── App.tsx / App.css   # Router + glassmorphism theme
+    ├── App.tsx / App.css   # 路由 + 毛玻璃主题
     └── components/         # Sidebar / Dashboard / Chat / Diagnostics / LogViewer / Settings
 ```
 
 ---
 
-## 🔐 Security
+## 🔐 安全说明
 
-- All DPAPI decryption and token handling happen locally, zero data uploaded
-- Session token stays in process memory, never written to disk
-- Source code is fully auditable in `extractor/` and `api/`
+- 所有 DPAPI 解密和令牌处理在本机完成，不上传任何数据
+- 会话令牌保存在进程内存中，不写入磁盘
+- 源码完全可审计，见 `extractor/` 和 `api/` 目录
 
 ---
 
-## 📄 License
+## 📄 许可证
 
 MIT
