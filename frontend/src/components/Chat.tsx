@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { ListModels, Chat } from '../../wailsjs/go/main/App';
+import { ListModels, ChatStream } from '../../wailsjs/go/main/App';
 import { main } from '../../wailsjs/go/models';
 
 interface Message {
@@ -9,13 +9,14 @@ interface Message {
 
 export default function ChatPage() {
     const [models, setModels] = useState<main.ModelInfo[]>([]);
-    const [selectedModel, setSelectedModel] = useState('agnes-2.5-flash');
+    const [selectedModel, setSelectedModel] = useState('');
     const [messages, setMessages] = useState<Message[]>([
         { role: 'system', content: '你好！我是 Agnes Client，有什么可以帮你的？' }
     ]);
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
     const chatRef = useRef<HTMLDivElement>(null);
+    const abortRef = useRef(false);
 
     useEffect(() => {
         ListModels().then(ms => {
@@ -35,21 +36,31 @@ export default function ChatPage() {
         const msg = input.trim();
         setInput('');
         setSending(true);
+        abortRef.current = false;
         setMessages(prev => [...prev, { role: 'user', content: msg }, { role: 'typing', content: '' }]);
 
         try {
-            const result = await Chat(selectedModel, msg);
+            let fullContent = '';
+            const result = await ChatStream(selectedModel, msg, (chunk: string) => {
+                if (abortRef.current) return;
+                fullContent += chunk;
+                setMessages(prev => {
+                    const next = [...prev];
+                    next[next.length - 1] = { role: 'typing', content: fullContent };
+                    return next;
+                });
+            });
             setMessages(prev => {
                 const next = [...prev];
                 next.pop();
-                next.push({ role: 'assistant', content: result });
+                next.push({ role: 'assistant', content: result || fullContent });
                 return next;
             });
         } catch (e: any) {
             setMessages(prev => {
                 const next = [...prev];
                 next.pop();
-                next.push({ role: 'assistant', content: '错误: ' + e.message });
+                next.push({ role: 'assistant', content: '错误: ' + (e.message || e) });
                 return next;
             });
         } finally {
@@ -86,7 +97,7 @@ export default function ChatPage() {
                             {msg.role === 'user' ? 'U' : msg.role === 'assistant' ? 'A' : ''}
                         </div>
                         <div className="msg-bubble">
-                            {msg.role === 'typing' ? (
+                            {msg.role === 'typing' && !msg.content ? (
                                 <span className="typing-dots"><span>.</span><span>.</span><span>.</span></span>
                             ) : msg.content}
                         </div>

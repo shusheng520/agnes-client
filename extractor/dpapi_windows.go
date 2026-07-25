@@ -16,7 +16,7 @@ type dataBlob struct {
 	pbData *byte
 }
 
-func decryptDPAPI(ciphertext []byte) ([]byte, error) {
+func DecryptDPAPI(ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) == 0 {
 		return nil, nil
 	}

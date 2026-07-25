@@ -66,7 +66,7 @@ func (e *AgnesExtractor) extractKey(localStatePath string) ([]byte, error) {
 	// Strip "DPAPI" (5-byte header)
 	blob := decoded[5:]
 
-	return decryptDPAPI(blob)
+	return DecryptDPAPI(blob)
 }
 
 func (e *AgnesExtractor) decryptSession(sessionPath string, key []byte) (*Session, error) {

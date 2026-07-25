@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"agnes-client/api"
 	"agnes-client/diagnostics"
@@ -248,30 +249,18 @@ func truncate(s string, n int) string {
 }
 
 func formatInt(n int) string {
-	if n < 1000 {
-		return fmtInt(n)
+	s := strconv.Itoa(n)
+	if len(s) <= 3 {
+		return s
 	}
-	return formatInt(n/1000) + "," + fmtInt(n%1000)
+	var b []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b = append(b, ',')
+		}
+		b = append(b, byte(c))
+	}
+	return string(b)
 }
 
-func fmtInt(n int) string {
-	if n < 10 {
-		return "00" + itoa(n)
-	}
-	if n < 100 {
-		return "0" + itoa(n)
-	}
-	return itoa(n)
-}
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	s := ""
-	for n > 0 {
-		s = string(rune('0'+n%10)) + s
-		n /= 10
-	}
-	return s
-}

@@ -118,8 +118,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Set("Authorization", "Bearer "+s.token)
 	outReq.Header.Del("Host")
 
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(outReq)
+	resp, err := http.DefaultTransport.RoundTrip(outReq)
 	if err != nil {
 		s.log.Error("代理转发失败 [%s]: %v", targetURL, err)
 		http.Error(w, fmt.Sprintf(`{"error":"upstream error: %s"}`, err.Error()), http.StatusBadGateway)

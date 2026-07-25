@@ -8,9 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"agnes-client/extractor"
 )
@@ -117,28 +114,10 @@ func (c *Checker) checkDPAPI(customPath string) CheckResult {
 	decoded, _ := base64.StdEncoding.DecodeString(state.OsCrypt.EncryptedKey)
 	blob := decoded[5:]
 
-	var in = struct {
-		cbData uint32
-		pbData *byte
-	}{uint32(len(blob)), &blob[0]}
-	var out struct {
-		cbData uint32
-		pbData *byte
-	}
-
-	crypt32 := windows.NewLazySystemDLL("crypt32")
-	proc := crypt32.NewProc("CryptUnprotectData")
-	ret, _, _ := proc.Call(
-		uintptr(unsafe.Pointer(&in)),
-		0, 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(&out)),
-	)
-	if ret == 0 {
+	key, err := extractor.DecryptDPAPI(blob)
+	if err != nil {
 		return CheckResult{"DPAPI 解密", "fail", "CryptUnprotectData 失败"}
 	}
-	key := make([]byte, out.cbData)
-	copy(key, unsafe.Slice(out.pbData, out.cbData))
-	windows.LocalFree(windows.Handle(unsafe.Pointer(out.pbData)))
 	return CheckResult{"DPAPI 解密", "pass", fmt.Sprintf("密钥解密成功 (%d 字节)", len(key))}
 }
 
