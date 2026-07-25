@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -109,14 +110,19 @@ func (a *App) ListModels() ([]ModelInfo, error) {
 	return result, nil
 }
 
-func (a *App) Chat(model string, message string) (string, error) {
+func (a *App) Chat(model string, messagesJson string) (string, error) {
 	if err := a.ensureClient(); err != nil {
 		return "", err
 	}
-	a.log.Info("发送消息 [%s]: %s", model, truncate(message, 50))
+	var messages []api.ChatMessage
+	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
+		return "", fmt.Errorf("消息格式错误: %v", err)
+	}
+	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
+	a.log.Info("发送消息 [%s]: %s", model, logPreview)
 	resp, err := a.client.Chat(api.ChatRequest{
 		Model:     model,
-		Messages:  []api.ChatMessage{{Role: "user", Content: message}},
+		Messages:  messages,
 		MaxTokens: 4096,
 	})
 	if err != nil {
@@ -131,14 +137,19 @@ func (a *App) Chat(model string, message string) (string, error) {
 	return content, nil
 }
 
-func (a *App) ChatStream(model string, message string, onChunk func(string)) (string, error) {
+func (a *App) ChatStream(model string, messagesJson string, onChunk func(string)) (string, error) {
 	if err := a.ensureClient(); err != nil {
 		return "", err
 	}
-	a.log.Info("流式发送 [%s]: %s", model, truncate(message, 50))
+	var messages []api.ChatMessage
+	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
+		return "", fmt.Errorf("消息格式错误: %v", err)
+	}
+	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
+	a.log.Info("流式发送 [%s]: %s", model, logPreview)
 	full, err := a.client.ChatStream(api.ChatRequest{
 		Model:     model,
-		Messages:  []api.ChatMessage{{Role: "user", Content: message}},
+		Messages:  messages,
 		MaxTokens: 4096,
 	}, onChunk)
 	if err != nil {
