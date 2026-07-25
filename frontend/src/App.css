@@ -1,0 +1,220 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body, #root { height: 100%; width: 100%; overflow: hidden; }
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #1a1a2e;
+    color: #e0e0e0;
+}
+
+.app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+}
+
+.status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    background: #16213e;
+    border-bottom: 1px solid #0f3460;
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.status-bar .status-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.status-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.status-dot.connected { background: #4ade80; }
+.status-dot.disconnected { background: #f87171; }
+.status-dot.loading { background: #fbbf24; animation: pulse 1s infinite; }
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+.status-bar .user-info {
+    color: #94a3b8;
+}
+
+.status-bar .model-selector {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.status-bar select {
+    background: #0f3460;
+    color: #e0e0e0;
+    border: 1px solid #1a4a8a;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.status-bar .refresh-btn {
+    background: #0f3460;
+    color: #e0e0e0;
+    border: 1px solid #1a4a8a;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.status-bar .refresh-btn:hover { background: #1a4a8a; }
+
+.chat-area {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.message {
+    max-width: 80%;
+    padding: 10px 14px;
+    border-radius: 8px;
+    line-height: 1.5;
+    font-size: 14px;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+}
+
+.message.user {
+    align-self: flex-end;
+    background: #0f3460;
+    color: #e0e0e0;
+}
+
+.message.assistant {
+    align-self: flex-start;
+    background: #16213e;
+    border: 1px solid #0f3460;
+    color: #e0e0e0;
+}
+
+.message.system {
+    align-self: center;
+    background: transparent;
+    color: #64748b;
+    font-size: 12px;
+}
+
+.message.typing {
+    align-self: flex-start;
+    background: #16213e;
+    border: 1px solid #0f3460;
+    color: #94a3b8;
+}
+
+.typing-indicator::after {
+    content: '...';
+    animation: dots 1.5s steps(4, end) infinite;
+}
+
+@keyframes dots {
+    0% { content: ''; }
+    25% { content: '.'; }
+    50% { content: '..'; }
+    75% { content: '...'; }
+}
+
+.input-area {
+    display: flex;
+    gap: 8px;
+    padding: 12px 16px;
+    background: #16213e;
+    border-top: 1px solid #0f3460;
+    flex-shrink: 0;
+}
+
+.input-area input {
+    flex: 1;
+    background: #0f3460;
+    border: 1px solid #1a4a8a;
+    border-radius: 6px;
+    padding: 10px 14px;
+    color: #e0e0e0;
+    font-size: 14px;
+    outline: none;
+}
+
+.input-area input:focus {
+    border-color: #3b82f6;
+}
+
+.input-area input::placeholder {
+    color: #64748b;
+}
+
+.input-area button {
+    background: #3b82f6;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 20px;
+    font-size: 14px;
+    cursor: pointer;
+    font-weight: 500;
+}
+
+.input-area button:hover { background: #2563eb; }
+.input-area button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.loading-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    gap: 16px;
+}
+
+.loading-screen h1 {
+    font-size: 24px;
+    font-weight: 600;
+}
+
+.loading-screen p {
+    color: #94a3b8;
+}
+
+.error-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    gap: 16px;
+    padding: 32px;
+    text-align: center;
+}
+
+.error-screen h1 { color: #f87171; font-size: 20px; }
+.error-screen p { color: #94a3b8; max-width: 400px; }
+.error-screen button {
+    background: #3b82f6;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 10px 24px;
+    font-size: 14px;
+    cursor: pointer;
+}
