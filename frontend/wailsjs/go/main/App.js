@@ -10,10 +10,38 @@ export function ChatStream(arg1, arg2, arg3) {
   return window['go']['main']['App']['ChatStream'](arg1, arg2, arg3);
 }
 
+export function ClearLogs() {
+  return window['go']['main']['App']['ClearLogs']();
+}
+
+export function GetLogs() {
+  return window['go']['main']['App']['GetLogs']();
+}
+
+export function GetSettings() {
+  return window['go']['main']['App']['GetSettings']();
+}
+
 export function ListModels() {
   return window['go']['main']['App']['ListModels']();
 }
 
+export function ProbeModels() {
+  return window['go']['main']['App']['ProbeModels']();
+}
+
 export function RefreshSession() {
   return window['go']['main']['App']['RefreshSession']();
+}
+
+export function RunDiagnostics(arg1) {
+  return window['go']['main']['App']['RunDiagnostics'](arg1);
+}
+
+export function SelectDirectory() {
+  return window['go']['main']['App']['SelectDirectory']();
+}
+
+export function UpdateSettings(arg1) {
+  return window['go']['main']['App']['UpdateSettings'](arg1);
 }
