@@ -20,6 +20,9 @@ type Server struct {
 	port    int
 	baseURL string
 	token   string
+
+	// OnRequest 当代理转发请求完成时回调（用于监控等）
+	OnRequest func(method, path string, statusCode int, durationMs int64)
 }
 
 func New(log *logger.Logger) *Server {
@@ -93,6 +96,8 @@ func (s *Server) IsRunning() bool {
 }
 
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
 	if s.baseURL == "" || s.token == "" {
 		http.Error(w, `{"error":"proxy not ready: no credentials"}`, http.StatusBadGateway)
 		return
@@ -111,6 +116,9 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("代理创建请求失败: %v", err)
 		http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+		if s.OnRequest != nil {
+			s.OnRequest(r.Method, targetPath, http.StatusInternalServerError, time.Since(start).Milliseconds())
+		}
 		return
 	}
 
@@ -122,6 +130,9 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("代理转发失败 [%s]: %v", targetURL, err)
 		http.Error(w, fmt.Sprintf(`{"error":"upstream error: %s"}`, err.Error()), http.StatusBadGateway)
+		if s.OnRequest != nil {
+			s.OnRequest(r.Method, targetPath, http.StatusBadGateway, time.Since(start).Milliseconds())
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -131,4 +142,8 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	io.Copy(w, resp.Body)
+
+	if s.OnRequest != nil {
+		s.OnRequest(r.Method, targetPath, resp.StatusCode, time.Since(start).Milliseconds())
+	}
 }

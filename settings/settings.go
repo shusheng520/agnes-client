@@ -6,19 +6,37 @@ import (
 	"path/filepath"
 )
 
+type StoredSession struct {
+	AccessToken      string `json:"accessToken"`
+	UserID           string `json:"userId"`
+	Username         string `json:"username"`
+	Email            string `json:"email"`
+	AuthProvider     string `json:"authProvider"`
+	BffPublicBaseURL string `json:"bffPublicBaseUrl"`
+}
+
 type Settings struct {
-	CustomAgnesPath string `json:"customAgnesPath"`
-	ProxyEnabled    bool   `json:"proxyEnabled"`
-	ProxyPort       int    `json:"proxyPort"`
-	Theme           string `json:"theme"`
-	Language        string `json:"language"`
+	CustomAgnesPath    string          `json:"customAgnesPath"`
+	ProxyEnabled       bool            `json:"proxyEnabled"`
+	ProxyPort          int             `json:"proxyPort"`
+	Theme              string          `json:"theme"`
+	Language           string          `json:"language"`
+	Sessions           []StoredSession `json:"sessions,omitempty"`
+	ActiveUserID       string          `json:"activeUserId,omitempty"`
+	AutoSwitchEnabled  bool            `json:"autoSwitchEnabled"`
+	AutoSwitchThreshold float64        `json:"autoSwitchThreshold"`
+	// EmailProvider 邮箱服务商配置
+	EmailProvider       string            `json:"emailProvider"`
+	EmailProviderConfig map[string]string `json:"emailProviderConfig,omitempty"`
 }
 
 func Default() *Settings {
 	return &Settings{
-		ProxyPort: 58968,
-		Theme:     "light",
-		Language:  "zh",
+		ProxyPort:          58968,
+		Theme:              "light",
+		Language:           "zh",
+		AutoSwitchEnabled:  false,
+		AutoSwitchThreshold: 0,
 	}
 }
 

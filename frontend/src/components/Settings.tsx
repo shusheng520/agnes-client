@@ -104,7 +104,12 @@ export default function SettingsPage() {
             </div>
 
             <div className="setting-section">
-                <div className="setting-section-title">本地代理</div>
+                <div className="setting-section-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span>本地代理</span>
+                    <span className={`badge ${settings.proxyEnabled ? 'badge-ok' : 'badge-neutral'}`}>
+                        <span className="badge-dot" />{settings.proxyEnabled ? '运行中' : '已停止'}
+                    </span>
+                </div>
                 <div className="setting-row">
                     <label className="toggle-label">
                         <span>启用代理</span>

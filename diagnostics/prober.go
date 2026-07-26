@@ -1,10 +1,10 @@
 package diagnostics
 
 import (
+	"fmt"
 	"time"
 
 	"agnes-client/api"
-	"agnes-client/extractor"
 )
 
 type ProbeResult struct {
@@ -15,20 +15,27 @@ type ProbeResult struct {
 	Error    string `json:"error"`
 }
 
-type Prober struct {
-	ext *extractor.AgnesExtractor
-}
+type Prober struct{}
 
 func NewProber() *Prober {
-	return &Prober{ext: extractor.New()}
+	return &Prober{}
 }
 
 func (p *Prober) ProbeAll() ([]ProbeResult, error) {
-	session, err := p.ext.Extract()
-	if err != nil {
-		return nil, err
+	return nil, nil
+}
+
+// fmtLatency formats a probe round-trip duration in a human-friendly, sub-second
+// aware way (e.g. "342ms", "1.24s") instead of the hour/day formatter.
+func fmtLatency(d time.Duration) string {
+	ms := d.Milliseconds()
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
 	}
-	client := api.New(session.BffPublicBaseURL, session.AccessToken)
+	return fmt.Sprintf("%.2fs", d.Seconds())
+}
+
+func (p *Prober) ProbeWithClient(client *api.Client) ([]ProbeResult, error) {
 	models, err := client.ListModels()
 	if err != nil {
 		return nil, err
@@ -65,7 +72,7 @@ func (p *Prober) ProbeAll() ([]ProbeResult, error) {
 		results = append(results, ProbeResult{
 			Model:    m.ID,
 			Status:   "success",
-			Latency:  fmtDuration(elapsed),
+			Latency:  fmtLatency(elapsed),
 			Response: content,
 		})
 	}

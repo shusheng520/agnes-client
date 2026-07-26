@@ -4,3 +4,22 @@ frontend/node_modules
 frontend/package.json.md5
 agnes-client.exe
 *.exe
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Go
+*.test
+*.test.exe
+coverage.out
+
+# Env
+.env
+.env.local
