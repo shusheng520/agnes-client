@@ -1,222 +1,242 @@
-# Contributing to Agnes Client
+# 贡献指南
 
-Thank you for considering contributing! This document outlines the guidelines and processes for contributing.
+感谢你考虑为 Agnes Client 贡献！以下是参与指南。
 
-## Table of Contents
+---
 
-- [Code of Conduct](#code-of-conduct)
-- [Getting Started](#getting-started)
-- [Development Setup](#development-setup)
-- [Project Structure](#project-structure)
-- [Coding Guidelines](#coding-guidelines)
-- [Commit Messages](#commit-messages)
-- [Pull Request Process](#pull-request-process)
-- [Testing](#testing)
-- [Release Process](#release-process)
+## 目录
 
-## Code of Conduct
+- [行为准则](#行为准则)
+- [开始之前](#开始之前)
+- [开发环境搭建](#开发环境搭建)
+- [项目结构速览](#项目结构速览)
+- [编码规范](#编码规范)
+- [提交信息格式](#提交信息格式)
+- [Pull Request 流程](#pull-request-流程)
+- [测试](#测试)
+- [发布流程](#发布流程)
 
-This project adheres to a [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.
+---
 
-## Getting Started
+## 行为准则
 
-1. Fork the repository
-2. Clone your fork:
+本项目采用[贡献者公约](CODE_OF_CONDUCT.md)。参与即表示你同意遵守该准则。
+
+---
+
+## 开始之前
+
+1. Fork 本仓库
+2. 克隆你的 Fork：
    ```bash
-   git clone https://github.com/your-username/agnes-client.git
+   git clone https://github.com/你的用户名/agnes-client.git
    ```
-3. Set up development environment (see [Development Setup](#development-setup))
-4. Create a feature branch:
+3. 搭建开发环境（见下方）
+4. 创建特性分支：
    ```bash
-   git checkout -b feature/your-feature-name
+   git checkout -b feature/你的特性名称
    ```
-5. Make your changes
-6. Build and test
-7. Commit and push
-8. Open a Pull Request
+5. 修改代码
+6. 编译验证
+7. 提交并推送
+8. 创建 Pull Request
 
-## Development Setup
+---
 
-### Prerequisites
+## 开发环境搭建
 
-| Tool | Version | Install |
+### 前置要求
+
+| 工具 | 最低版本 | 安装方式 |
 |------|---------|---------|
 | Go | 1.21+ | [go.dev](https://go.dev/dl/) |
 | Node.js | 18+ | [nodejs.org](https://nodejs.org/) |
 | Wails CLI | v2 | `go install github.com/wailsapp/wails/v2/cmd/wails@latest` |
 
-### First-Time Setup
+### 首次配置
 
 ```bash
-# Install Wails CLI
+# 安装 Wails CLI
 go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
-# Clone and enter project
-git clone https://github.com/your-username/agnes-client.git
+# 克隆并进入项目
+git clone https://github.com/你的用户名/agnes-client.git
 cd agnes-client
 
-# Install frontend dependencies
+# 安装前端依赖
 cd frontend
 npm install
 cd ..
 
-# Build to verify setup
+# 编译验证
 wails build
 ```
 
-### Development Mode (Hot Reload)
+### 开发模式（热重载）
 
 ```bash
 wails dev
 ```
 
-This starts:
-- Go backend with file-watching rebuild
-- Vite dev server with HMR for frontend
-- WebView2 window with developer tools
+启动后：
+- Go 后端自动监听文件变更
+- Vite 开发服务器支持前端热模块替换
+- WebView2 窗口自动打开并显示开发者工具
 
-### Common Tasks
+### 常用命令
 
 ```bash
-# Build production binary
+# 编译生产版本
 wails build
 
-# Build with debug console
+# 编译带调试控制台的版本
 wails build -debug
 
-# TypeScript type check only
+# TypeScript 类型检查
 cd frontend && npx tsc --noEmit
 
-# Go build check
+# Go 编译检查
 go build ./...
 
-# Regenerate Wails bindings (after adding Go methods)
+# 重新生成 Wails 绑定（新增 Go 方法后需要执行）
 wails generate module
 ```
 
-## Project Structure
+---
 
-Key directories for contributors:
+## 项目结构速览
 
 ```
 agnes-client/
-├── app.go              # Wails binding methods (40+ exposed to frontend)
-├── api/client.go       # HTTP/SSE client — chat, models, credits
-├── auth/               # Authentication (OAuth, sessions, credential extraction)
-├── conversation/       # Chat history store (JSON files)
-├── extractor/          # AgnesCode session decryption
-├── proxy/              # Local HTTP reverse proxy
-├── register/           # Auto account registration pipeline
-│   └── email/          # Temp email provider implementations
-├── rotator/            # Account rotation engine
+├── app.go              # Wails 绑定方法（40+ 个暴露给前端的 Go 方法）
+├── api/client.go       # HTTP/SSE 客户端 — 聊天、模型、额度
+├── auth/               # 认证（OAuth、会话、凭据提取）
+├── conversation/       # 聊天历史存储（JSON 文件）
+├── extractor/          # AgnesCode 会话解密
+├── proxy/              # 本地 HTTP 反向代理
+├── register/           # 自动注册流水线
+│   └── email/          # 临时邮箱提供商实现
+├── rotator/            # 账号轮换引擎
 ├── frontend/src/
-│   ├── App.tsx         # Router + auth state
-│   ├── App.css         # Design system (2372 lines, glassmorphism)
-│   └── components/     # React page components
-└── docs/               # Documentation
+│   ├── App.tsx         # 路由 + 认证状态
+│   ├── App.css         # 设计系统（2372 行，毛玻璃风格）
+│   └── components/     # React 页面组件
+└── docs/               # 文档
 ```
 
-## Coding Guidelines
+---
 
-### Go Backend
+## 编码规范
 
-- **Error handling**: Return errors, don't panic. Log errors via `a.log.Error()`
-- **Exported methods**: Capitalized methods in `app.go` are automatically exposed to frontend via Wails bindings
-- **Thread safety**: Use `sync.Mutex` for shared state (settings, sessions, monitor)
-- **Imports**: Group standard library, then third-party, then internal packages
-- **No external HTTP libraries**: Standard `net/http` only
-- **No external crypto libraries**: Go standard `crypto/aes`, `crypto/cipher`, `encoding/base64` only
+### Go 后端
 
-### Frontend (TypeScript/React)
+- **错误处理**：返回 error，不要 panic。通过 `a.log.Error()` 记录日志
+- **导出的方法**：`app.go` 中以大写字母开头的 Go 方法会自动暴露给前端
+- **线程安全**：共享状态使用 `sync.Mutex`（settings、sessions、monitor）
+- **导入分组**：标准库 → 第三方包 → 内部包
+- **不使用第三方 HTTP 库**：只用标准库 `net/http`
+- **不使用第三方加密库**：只用 Go 标准库 `crypto/aes`、`crypto/cipher`、`encoding/base64`
+- **平台特定代码**：放在 `_windows.go` 文件中
 
-- **Components**: One component per file, default export
-- **State management**: React `useState`/`useEffect` — no external state libraries
-- **No external UI libraries**: Pure CSS only (glassmorphism design system in `App.css`)
-- **Wails bindings**: Import from `../../wailsjs/go/main/App`
-- **Wails events**: Use `EventsOn`/`EventsOff` with proper cleanup in `useEffect` return
-- **CSS**: Use CSS custom properties (variables in `:root`), classes follow BEM-like naming
-- **TypeScript**: Use strict types, avoid `any`, prefer `interface` over `type` for objects
+### 前端（TypeScript/React）
 
-### General
+- **组件**：每个文件一个组件，使用默认导出
+- **状态管理**：React `useState`/`useEffect` — 不使用外部状态管理库
+- **不使用外部 UI 库**：纯 CSS（毛玻璃设计系统在 `App.css` 中）
+- **Wails 绑定**：从 `../../wailsjs/go/main/App` 导入
+- **Wails 事件**：在 `useEffect` 的清理函数中调用 `EventsOff` 取消监听
+- **CSS**：使用 CSS 自定义属性（`:root` 中的变量），类名遵循类似 BEM 的命名
+- **TypeScript**：使用严格类型，避免 `any`，对象类型优先用 `interface`
+- **无自动生成的占位代码**：每一行代码都应有明确目的
 
-- **No hardcoded secrets or tokens**
-- **Windows compatibility**: All platform-specific code goes in `_windows.go` files
-- **Documentation**: Update relevant docs when changing APIs or architecture
-- **No AI-generated placeholder code**: Every line should be intentional
+---
 
-## Commit Messages
+## 提交信息格式
 
-Follow conventional commits:
+遵循约定式提交：
 
 ```
-<type>: <description>
+<类型>: <简短的描述>
 
-[optional body]
+[可选的详细说明]
 ```
 
-Types:
-- `feat` — New feature
-- `fix` — Bug fix
-- `docs` — Documentation only
-- `style` — Code style (formatting, etc.)
-- `refactor` — Code change that neither fixes nor adds
-- `perf` — Performance improvement
-- `test` — Adding or fixing tests
-- `chore` — Build process, dependencies, etc.
-- `revert` — Revert a previous commit
+类型说明：
 
-Examples:
+| 类型 | 用途 |
+|------|------|
+| `feat` | 新功能 |
+| `fix` | 修复 Bug |
+| `docs` | 仅文档变更 |
+| `style` | 代码风格（格式化等） |
+| `refactor` | 既不修复 Bug 也不添加功能的重构 |
+| `perf` | 性能优化 |
+| `test` | 添加或修改测试 |
+| `chore` | 构建过程、依赖等 |
+| `revert` | 回滚之前的提交 |
+
+示例：
 ```
-feat: add model selector dropup animation
-fix: prevent null crash in conversation list
-docs: add architecture diagram to README
-refactor: extract SSE parsing to separate function
+feat: 添加模型选择器的弹出动画
+fix: 修复对话列表为空时的崩溃
+docs: 在 README 中添加架构图
+refactor: 将 SSE 解析逻辑提取为独立函数
 ```
 
-## Pull Request Process
+---
 
-1. **Before submitting**, ensure:
-   - Code compiles (`wails build`)
-   - TypeScript checks pass (`npx tsc --noEmit`)
-   - No obvious bugs or regressions
+## Pull Request 流程
 
-2. **PR description should include**:
-   - What the change does
-   - Why it's needed
-   - How to test it
-   - Screenshots (for UI changes)
+1. **提交前确认**：
+   - 代码能编译通过（`wails build`）
+   - TypeScript 检查通过（`npx tsc --noEmit`）
+   - Go 编译检查通过（`go build ./...`）
+   - 已手动测试
+   - 已更新相关文档
 
-3. **Review process**:
-   - At least one maintainer review required
-   - Address all review comments
-   - Maintainers may push minor fixes directly to your branch
+2. **PR 描述应包含**：
+   - 变更内容
+   - 变更原因
+   - 如何测试
+   - UI 变更请附截图
 
-4. **After approval**:
-   - Squash commits if requested
-   - Merge via "Squash and Merge"
+3. **审核流程**：
+   - 至少需要一位维护者审核
+   - 回复所有审核意见
+   - 维护者可能直接在你的分支上做小幅修改
 
-## Testing
+4. **合并后**：
+   - 如果要求，请压缩提交历史
+   - 使用 "Squash and Merge" 方式合并
 
-This project currently does not have automated test infrastructure. When contributing:
+---
 
-1. **Manual testing**: Build and run the application, test your changes manually
-2. **Edge cases**: Consider:
-   - First run (no saved sessions)
-   - Network errors
-   - Empty states (no accounts, no conversations, no models)
-   - Concurrent operations (rapid clicks, multiple requests)
-3. **Cross-feature impact**: Changes to one feature shouldn't break others
+## 测试
 
-## Release Process
+本项目目前没有自动化测试。贡献时请尽量：
 
-1. Update version in `frontend/package.json`
-2. Update `CHANGELOG.md`
-3. Build with `wails build`
-4. Create GitHub Release with:
-   - The `build/bin/agnes-client.exe` binary
-   - Release notes from CHANGELOG
-   - Version tag (e.g., `v1.0.0`)
+1. **手动测试**：编译运行应用，手动测试你的修改
+2. **边界情况**：
+   - 首次运行（无已保存会话）
+   - 网络错误
+   - 空状态（无账号、无对话、无模型）
+   - 并发操作（快速点击、多个请求同时发出）
+3. **跨功能影响**：一个功能的修改不应破坏其他功能
 
-## Questions?
+---
 
-Open a [Discussion](https://github.com/wuyiliu391-hub/agnes-client/discussions) or [Issue](https://github.com/wuyiliu391-hub/agnes-client/issues).
+## 发布流程
+
+1. 更新 `CHANGELOG.md`
+2. 更新版本号
+3. 编译：`wails build`
+4. 创建 GitHub Release：
+   - 包含 `build/bin/agnes-client.exe`
+   - 发布说明来自 CHANGELOG
+   - 版本标签（如 `v1.0.0`）
+
+---
+
+## 有问题？
+
+在 GitHub 上创建 [Discussion](https://github.com/wuyiliu391-hub/agnes-client/discussions) 或 [Issue](https://github.com/wuyiliu391-hub/agnes-client/issues)。

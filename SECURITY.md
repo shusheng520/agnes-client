@@ -1,65 +1,69 @@
-# Security Policy
+# 安全策略
 
-## Supported Versions
+## 受支持的版本
 
-| Version | Supported |
-|---------|-----------|
-| Latest Release | ✅ |
-| Development (main branch) | ⚠️ Limited |
+| 版本 | 支持状态 |
+|------|---------|
+| 最新发布版 | ✅ 完全支持 |
+| 开发版（main 分支） | ⚠️ 有限支持 |
 
-## Reporting a Vulnerability
+## 报告安全漏洞
 
-If you discover a security vulnerability, please **do not** open a public issue. Instead, report it privately.
+如果你发现了安全漏洞，**请勿公开提交 Issue**。请通过以下方式私下报告：
 
-Contact: [GitHub Issues](https://github.com/wuyiliu391-hub/agnes-client/issues) (mark as "security" in title)
+联系方式：[GitHub Issues](https://github.com/wuyiliu391-hub/agnes-client/issues)（标题标注 "security"）
 
-Please include:
-- Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (if any)
+请包含以下信息：
+- 漏洞描述
+- 复现步骤
+- 潜在影响
+- 建议修复方案（如有）
 
-You should receive a response within 48 hours. If the vulnerability is confirmed, we will:
-1. Work on a fix
-2. Release a patched version
-3. Credit the reporter (if desired)
+我们会在 48 小时内回复。如果确认了漏洞，我们会：
+1. 开发修复方案
+2. 发布修复版本
+3. 致谢报告者（如愿意）
 
-## Security Design
+---
 
-### Credential Handling
+## 安全设计
 
-| Concern | Mitigation |
-|---------|------------|
-| **API Token Storage** | Tokens are stored in `%APPDATA%\AgnesClient\settings.json`. No additional encryption is applied (relies on filesystem-level security). |
-| **Process Memory** | Tokens are held in Go process memory. No secure memory wiping is implemented (standard Go memory management). |
-| **Network** | All API communication uses HTTPS/TLS. The local proxy (HTTP) is bound to `127.0.0.1` only. |
-| **Extracted Sessions** | Session decryption operates entirely locally. No data is transmitted externally. |
+### 凭据处理
 
-### Known Limitations
+| 风险点 | 缓解措施 |
+|--------|---------|
+| **API Token 存储** | Token 存储在 `%APPDATA%\AgnesClient\settings.json` 中。目前未做额外加密（依赖于文件系统级别的安全） |
+| **进程内存** | Token 保存在 Go 进程内存中。未实现安全内存擦除（标准的 Go 内存管理） |
+| **网络通信** | 所有 API 通信使用 HTTPS/TLS。本地代理（HTTP）仅绑定到 `127.0.0.1` |
+| **提取的会话** | 会话解密完全在本地进行。没有任何数据传输到外部 |
 
-1. **settings.json encryption**: Session tokens in `settings.json` are stored as plaintext JSON. On a multi-user system or with malware access, tokens could be extracted. Future improvement: encrypt with DPAPI.
+### 已知限制
 
-2. **No certificate pinning**: The HTTP client trusts system certificate authorities. In enterprise environments with MITM TLS proxies, this is expected behavior.
+1. **settings.json 加密**：`settings.json` 中的会话 Token 以明文 JSON 存储。在多用户系统或被恶意软件入侵时，Token 可能被提取。后续改进方向：使用 DPAPI 加密。
 
-3. **Logging**: Debug logs (when enabled) may contain truncated token prefixes. Debug logging is disabled by default.
+2. **无证书钉扎**：HTTP 客户端信任系统证书颁发机构。在企业环境中存在 MITM TLS 代理时，这是预期行为。
 
-### Best Practices for Users
+3. **日志记录**：调试日志启用时可能包含截断的 Token 前缀。调试日志默认关闭。
 
-- Keep your Windows user account password-protected
-- Use full-disk encryption (BitLocker)
-- Do not share `%APPDATA%\AgnesClient\settings.json` or `code-auth-session.v1`
-- Log out of unused sessions from the "Account Pool" page
+### 用户最佳实践
 
-## Dependency Security
+- 保持 Windows 用户账户有密码保护
+- 使用全盘加密（BitLocker）
+- 不要共享 `%APPDATA%\AgnesClient\settings.json` 或 `code-auth-session.v1` 文件
+- 从「号池」页面注销不用的会话
 
-| Dependency | Risk | Mitigation |
-|------------|------|------------|
-| Wails v2 | Low | Widely used, actively maintained |
-| WebView2 | Low | Microsoft-maintained, auto-updated |
-| React 19 | Low | Widely used, active community |
-| getlantern/systray | Low | Minimal attack surface |
-| Go standard library | Very Low | Google-maintained, audited |
+---
 
-## Bug Bounty
+## 依赖安全
 
-This project does not currently offer a bug bounty program. Security researchers are nonetheless encouraged to report vulnerabilities responsibly.
+| 依赖 | 风险等级 | 缓解措施 |
+|------|---------|---------|
+| Wails v2 | 低 | 广泛使用，积极维护 |
+| WebView2 | 低 | 微软维护，自动更新 |
+| React 19 | 低 | 广泛使用，活跃社区 |
+| getlantern/systray | 低 | 攻击面最小 |
+| Go 标准库 | 非常低 | 谷歌维护，经过审计 |
+
+## 漏洞赏金
+
+本项目目前不提供漏洞赏金计划。尽管如此，仍然鼓励安全研究人员负责任地报告漏洞。
