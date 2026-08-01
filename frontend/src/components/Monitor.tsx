@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { GetMonitorSnapshot, ResetMonitor } from '../../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
+import { fmtNum, fmtMs, fmtPct, fmtHMS, paletteColor } from '../utils/format';
+import { useWailsEvent } from '../hooks';
 
 interface ModelStats {
     [model: string]: number;
@@ -28,14 +29,6 @@ interface Snapshot {
     periodSec: number;
 }
 
-const fmtNum = (n: number) => n % 1 === 0 ? n.toLocaleString() : n.toFixed(2);
-const fmtMs = (ms: number) => ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(2)}s`;
-const fmtPct = (n: number) => `${n.toFixed(1)}%`;
-const fmtTime = (ts: number) => {
-    if (!ts) return '—';
-    const d = new Date(ts);
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-};
 
 /* ---------- Weight bar ---------- */
 function WeightBar({ weight, color }: { weight: number; color: string }) {
@@ -60,8 +53,6 @@ function ModelPills({ stats }: { stats: ModelStats }) {
         </div>
     );
 }
-
-const ACCT_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#0891b2', '#dc2626', '#4f46e5', '#ca8a04'];
 
 export default function Monitor() {
     const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -90,11 +81,7 @@ export default function Monitor() {
     }, [autoRefresh, fetchData]);
 
     // 监听自动切换事件，刷新一下数据
-    useEffect(() => {
-        const handler = () => { fetchData(); };
-        EventsOn('auto-switch-event', handler);
-        return () => { EventsOff('auto-switch-event'); };
-    }, [fetchData]);
+    useWailsEvent('auto-switch-event', () => { fetchData(); });
 
     const totalOk = snap?.accounts ? snap.accounts.reduce((s, a) => s + a.successCount, 0) : 0;
     const totalFail = snap?.accounts ? snap.accounts.reduce((s, a) => s + a.failureCount, 0) : 0;
@@ -172,7 +159,7 @@ export default function Monitor() {
                             <span className="col-bar" />
                         </div>
                         {snap.accounts.map((acct, i) => {
-                            const color = ACCT_COLORS[i % ACCT_COLORS.length];
+                            const color = paletteColor(i);
                             const failPct = acct.requestCount > 0 ? (acct.failureCount / acct.requestCount) * 100 : 0;
                             return (
                                 <div key={acct.accountId} className="monitor-table-row">
@@ -187,7 +174,7 @@ export default function Monitor() {
                                     <span className="col-tkn-in">{fmtNum(acct.totalPromptTokens)}</span>
                                     <span className="col-tkn-out">{fmtNum(acct.totalCompletionTokens)}</span>
                                     <span className="col-tkn-total">{fmtNum(acct.totalTokens)}</span>
-                                    <span className="col-last">{fmtTime(acct.lastRequestAt)}</span>
+                                    <span className="col-last">{fmtHMS(acct.lastRequestAt)}</span>
                                     <span className="col-models">
                                         {acct.modelStats && Object.keys(acct.modelStats).length > 0
                                             ? <ModelPills stats={acct.modelStats} />

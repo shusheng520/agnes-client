@@ -1,13 +1,10 @@
 package email
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -37,7 +34,7 @@ func init() {
 			return nil, fmt.Errorf("YYDS 需要配置 api_key 或 jwt")
 		}
 		return &YYDSProvider{
-			client:        &http.Client{Timeout: 30 * time.Second},
+			client:        newHTTPClient(),
 			apiKey:        apiKey,
 			jwt:           jwt,
 			defaultDomain: GetOption(cfg.Options, "default_domain"),
@@ -61,44 +58,25 @@ func (p *YYDSProvider) authHeaders(contentType bool) map[string]string {
 }
 
 func (p *YYDSProvider) yydsGet(path string, params map[string]string) ([]byte, error) {
-	req, _ := http.NewRequest("GET", yydsAPIBase+path, nil)
-	for k, v := range p.authHeaders(false) {
-		req.Header.Set(k, v)
-	}
-	if params != nil {
-		q := req.URL.Query()
-		for k, v := range params {
-			q.Set(k, v)
-		}
-		req.URL.RawQuery = q.Encode()
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("YYDS GET %s HTTP %d", path, resp.StatusCode)
-	}
-	return io.ReadAll(resp.Body)
+	return do(p.client, request{
+		Method:      "GET",
+		URL:         yydsAPIBase + path,
+		Headers:     p.authHeaders(false),
+		Query:       params,
+		Label:       "YYDS GET " + path,
+		AllowStatus: statusOK,
+	})
 }
 
 func (p *YYDSProvider) yydsPost(path string, payload interface{}) ([]byte, error) {
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", yydsAPIBase+path, bytes.NewReader(body))
-	for k, v := range p.authHeaders(true) {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("YYDS POST %s HTTP %d: %s", path, resp.StatusCode, string(raw))
-	}
-	return io.ReadAll(resp.Body)
+	return do(p.client, request{
+		Method:      "POST",
+		URL:         yydsAPIBase + path,
+		Headers:     p.authHeaders(true),
+		Payload:     payload,
+		Label:       "YYDS POST " + path,
+		AllowStatus: statusBelow400,
+	})
 }
 
 type yydsResp struct {
@@ -237,20 +215,12 @@ func (p *YYDSProvider) getMessageDetail(msgID, token string) (map[string]interfa
 }
 
 func (p *YYDSProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
 	seen := map[string]bool{}
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
+	return pollForCode(ctx, "YYDS", timeout, pollInterval, func() (string, error) {
 		messages, err := p.getMessages(email, token)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			return "", err
 		}
 
 		for _, msg := range messages {
@@ -258,21 +228,9 @@ func (p *YYDSProvider) WaitForCode(ctx context.Context, email, token string, tim
 			if msgID == "" || seen[msgID] {
 				continue
 			}
-			toAddrs, _ := msg["to"].([]interface{})
-			if len(toAddrs) > 0 {
-				matched := false
-				for _, t := range toAddrs {
-					if tm, ok := t.(map[string]interface{}); ok {
-						if addr, ok := tm["address"].(string); ok && strings.EqualFold(addr, email) {
-							matched = true
-							break
-						}
-					}
-				}
-				if !matched {
-					seen[msgID] = true
-					continue
-				}
+			if !recipientMatches(msg["to"], email) {
+				seen[msgID] = true
+				continue
 			}
 
 			detail, err := p.getMessageDetail(msgID, token)
@@ -281,25 +239,12 @@ func (p *YYDSProvider) WaitForCode(ctx context.Context, email, token string, tim
 			}
 			seen[msgID] = true
 
-			body := ""
-			if text, ok := detail["text"].(string); ok {
-				body = text
-			}
-			if htmlList, ok := detail["html"].([]interface{}); ok {
-				for _, h := range htmlList {
-					if hs, ok := h.(string); ok {
-						body += "\n" + stripHTML(hs)
-					}
-				}
-			}
-			if code := extractVerificationCode(body); code != "" {
+			if code := extractVerificationCode(messageBody(detail)); code != "" {
 				return code, nil
 			}
 		}
-
-		time.Sleep(3 * time.Second)
-	}
-	return "", fmt.Errorf("YYDS 验证码轮询超时 (%v)", timeout)
+		return "", nil
+	})
 }
 
 var _ Provider = (*YYDSProvider)(nil)

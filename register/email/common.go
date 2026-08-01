@@ -3,8 +3,15 @@ package email
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"regexp"
+	"time"
 )
+
+// timeoutError 是各 provider 轮询验证码超时时返回的统一错误。
+func timeoutError(provider string, timeout time.Duration) error {
+	return fmt.Errorf("%s 验证码轮询超时 (%v)", provider, timeout)
+}
 
 // generateUsername 生成随机用户名。
 func generateUsername(length int) string {

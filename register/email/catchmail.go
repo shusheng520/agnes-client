@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 )
@@ -17,7 +16,7 @@ type CatchmailProvider struct {
 
 func init() {
 	Register("catchmail", func(cfg Config) (Provider, error) {
-		return &CatchmailProvider{client: &http.Client{Timeout: 30 * time.Second}}, nil
+		return &CatchmailProvider{client: newHTTPClient()}, nil
 	})
 }
 
@@ -49,49 +48,45 @@ type catchmailDetailResp struct {
 }
 
 func (p *CatchmailProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
-	addr := fmt.Sprintf("%s/mailbox?address=%s", catchmailBase, email)
+	listURL := fmt.Sprintf("%s/mailbox?address=%s", catchmailBase, email)
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
-		resp, err := p.client.Get(addr)
+	return pollForCode(ctx, "catchmail", timeout, 2*time.Second, func() (string, error) {
+		raw, err := do(p.client, request{
+			Method:      "GET",
+			URL:         listURL,
+			Label:       "catchmail GET /mailbox",
+			AllowStatus: statusOK,
+		})
 		if err != nil {
-			return "", fmt.Errorf("catchmail 请求失败: %w", err)
-		}
-		raw, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode == 200 {
-			var list catchmailListResp
-			if json.Unmarshal(raw, &list) == nil && len(list.Messages) > 0 {
-				msg := list.Messages[len(list.Messages)-1]
-				msgURL := fmt.Sprintf("%s/message/%s?mailbox=%s", catchmailBase, msg.ID, email)
-				resp2, err2 := p.client.Get(msgURL)
-				if err2 == nil {
-					raw2, _ := io.ReadAll(resp2.Body)
-					resp2.Body.Close()
-					var detail catchmailDetailResp
-					if json.Unmarshal(raw2, &detail) == nil {
-						body := detail.Body.Text
-						if body == "" {
-							body = detail.Body.HTML
-						}
-						if code := extractVerificationCode(body); code != "" {
-							return code, nil
-						}
-					}
-				}
-			}
+			return "", err
 		}
 
-		time.Sleep(2 * time.Second)
-	}
-	return "", fmt.Errorf("catchmail 验证码轮询超时 (%v)", timeout)
+		var list catchmailListResp
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Messages) == 0 {
+			return "", err
+		}
+
+		msg := list.Messages[len(list.Messages)-1]
+		detailRaw, err := do(p.client, request{
+			Method:      "GET",
+			URL:         fmt.Sprintf("%s/message/%s?mailbox=%s", catchmailBase, msg.ID, email),
+			Label:       "catchmail GET /message",
+			AllowStatus: statusOK,
+		})
+		if err != nil {
+			return "", err
+		}
+
+		var detail catchmailDetailResp
+		if err := json.Unmarshal(detailRaw, &detail); err != nil {
+			return "", err
+		}
+		body := detail.Body.Text
+		if body == "" {
+			body = detail.Body.HTML
+		}
+		return extractVerificationCode(body), nil
+	})
 }
 
 var _ Provider = (*CatchmailProvider)(nil)

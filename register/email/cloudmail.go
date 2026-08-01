@@ -1,15 +1,15 @@
 package email
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"agnes-client/internal/jsonx"
 )
 
 /*
@@ -47,7 +47,7 @@ func init() {
 		}
 		domains := strings.FieldsFunc(domainsStr, func(r rune) bool { return r == ',' || r == '，' || r == ' ' })
 		return &CloudmailProvider{
-			client:        &http.Client{Timeout: 30 * time.Second},
+			client:        newHTTPClient(),
 			url:           strings.TrimRight(url, "/"),
 			adminEmail:    adminEmail,
 			adminPassword: adminPassword,
@@ -59,83 +59,71 @@ func init() {
 
 func (p *CloudmailProvider) Name() string { return "cloudmail" }
 
-func (p *CloudmailProvider) cmLogin() (string, error) {
-	payload := map[string]string{"email": p.adminEmail, "password": p.adminPassword}
-	body, _ := json.Marshal(payload)
-	resp, err := p.client.Post(p.url+"/api/login", "application/json", bytes.NewReader(body))
+// cmTokenAt 向登录类接口（/api/login、/api/public/genToken）提交管理员凭据并取回 token。
+func (p *CloudmailProvider) cmTokenAt(path, label string) (string, error) {
+	data, err := do(p.client, request{
+		Method:  "POST",
+		URL:     p.url + path,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Payload: map[string]string{"email": p.adminEmail, "password": p.adminPassword},
+		Label:   label,
+	})
 	if err != nil {
-		return "", fmt.Errorf("CloudMail 登录失败: %w", err)
+		return "", fmt.Errorf("%s: %w", label, err)
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		Code int                    `json:"code"`
-		Data map[string]interface{} `json:"data"`
-	}
+	var result cmResponse
 	if json.Unmarshal(data, &result); result.Code != 200 || result.Data == nil {
-		return "", fmt.Errorf("CloudMail 登录失败: %s", string(data))
+		return "", fmt.Errorf("%s: %s", label, string(data))
 	}
 	token, _ := result.Data["token"].(string)
 	if token == "" {
-		return "", fmt.Errorf("CloudMail 登录响应缺少 token")
+		return "", fmt.Errorf("%s: 响应缺少 token", label)
 	}
 	return token, nil
 }
 
+// cmResponse 是 CloudMail 的通用包装响应。
+type cmResponse struct {
+	Code int                    `json:"code"`
+	Data map[string]interface{} `json:"data"`
+}
+
+func (p *CloudmailProvider) cmLogin() (string, error) {
+	return p.cmTokenAt("/api/login", "CloudMail 登录失败")
+}
+
 func (p *CloudmailProvider) genPublicToken() (string, error) {
-	payload := map[string]string{"email": p.adminEmail, "password": p.adminPassword}
-	body, _ := json.Marshal(payload)
-	resp, err := p.client.Post(p.url+"/api/public/genToken", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("CloudMail 获取公开 token 失败: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		Code int                    `json:"code"`
-		Data map[string]interface{} `json:"data"`
-	}
-	if json.Unmarshal(data, &result); result.Code != 200 || result.Data == nil {
-		return "", fmt.Errorf("CloudMail 获取公开 token 失败: %s", string(data))
-	}
-	token, _ := result.Data["token"].(string)
-	if token == "" {
-		return "", fmt.Errorf("CloudMail 公开 token 为空")
-	}
-	return token, nil
+	return p.cmTokenAt("/api/public/genToken", "CloudMail 获取公开 token 失败")
+}
+
+// tokenCacheKey 标识缓存的公开 token 对应的配置。
+func (p *CloudmailProvider) tokenCacheKey() string {
+	return p.url + "|" + p.adminEmail + "|" + p.adminPassword
 }
 
 func (p *CloudmailProvider) getSharedToken() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	cacheKey := p.url + "|" + p.adminEmail + "|" + p.adminPassword
-	if p.publicToken != "" && p.tokenConfig == cacheKey {
+	if p.publicToken != "" && p.tokenConfig == p.tokenCacheKey() {
 		return p.publicToken
 	}
-	token, err := p.genPublicToken()
-	if err != nil {
-		return ""
-	}
-	p.publicToken = token
-	p.tokenConfig = cacheKey
-	return token
+	return p.regenerateTokenLocked()
 }
 
 func (p *CloudmailProvider) refreshSharedToken() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.regenerateTokenLocked()
+}
+
+// regenerateTokenLocked 重新申请公开 token 并写入缓存（调用方需持有 mu）。
+func (p *CloudmailProvider) regenerateTokenLocked() string {
 	token, err := p.genPublicToken()
 	if err != nil {
 		return ""
 	}
 	p.publicToken = token
-	p.tokenConfig = p.url + "|" + p.adminEmail + "|" + p.adminPassword
+	p.tokenConfig = p.tokenCacheKey()
 	return token
 }
 
@@ -144,33 +132,27 @@ func (p *CloudmailProvider) addAddress(address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload := map[string]string{"email": address, "token": ""}
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", p.url+"/api/account/add", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", jwt)
-	resp, err := p.client.Do(req)
+	data, err := do(p.client, request{
+		Method: "POST",
+		URL:    p.url + "/api/account/add",
+		Headers: map[string]string{
+			"Content-Type":  "application/json",
+			"Authorization": jwt,
+		},
+		Payload: map[string]string{"email": address, "token": ""},
+		Label:   "CloudMail 添加邮箱失败",
+	})
 	if err != nil {
 		return "", fmt.Errorf("CloudMail 添加邮箱失败: %w", err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	var result struct {
-		Code int                    `json:"code"`
-		Data map[string]interface{} `json:"data"`
-	}
+	var result cmResponse
 	if json.Unmarshal(data, &result); result.Code != 200 {
 		return "", fmt.Errorf("CloudMail 添加邮箱失败: %s", string(data))
 	}
-	accountID := ""
-	if result.Data != nil {
-		accountID, _ = result.Data["accountId"].(string)
-		if accountID == "" {
-			id, _ := result.Data["id"].(string)
-			accountID = id
-		}
+	if result.Data == nil {
+		return "", nil
 	}
-	return accountID, nil
+	return firstString(result.Data, "accountId", "id"), nil
 }
 
 func (p *CloudmailProvider) publicEmailList(publicToken, toEmail string) ([]map[string]interface{}, error) {
@@ -178,37 +160,28 @@ func (p *CloudmailProvider) publicEmailList(publicToken, toEmail string) ([]map[
 	if toEmail != "" {
 		payload["toEmail"] = toEmail
 	}
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", p.url+"/api/public/emailList", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", publicToken)
-	resp, err := p.client.Do(req)
+	data, err := do(p.client, request{
+		Method: "POST",
+		URL:    p.url + "/api/public/emailList",
+		Headers: map[string]string{
+			"Content-Type":  "application/json",
+			"Authorization": publicToken,
+		},
+		Payload: payload,
+		Label:   "CloudMail 查询邮件失败",
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	var result struct {
-		Code int           `json:"code"`
-		Data []map[string]interface{} `json:"data"`
+	var status struct {
+		Code int `json:"code"`
 	}
-	if json.Unmarshal(data, &result); result.Code != 200 {
+	if json.Unmarshal(data, &status); status.Code != 200 {
 		return nil, fmt.Errorf("CloudMail 查询邮件失败: %s", string(data))
 	}
-	if len(result.Data) > 0 {
-		return result.Data, nil
-	}
-	// 可能 data 是对象含 list
-	var result2 struct {
-		Code int `json:"code"`
-		Data struct {
-			List []map[string]interface{} `json:"list"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(data, &result2); result2.Code == 200 && len(result2.Data.List) > 0 {
-		return result2.Data.List, nil
-	}
-	return nil, nil
+	// data 可能是数组，也可能是 {list: [...]} 对象
+	list, _ := jsonx.UnmarshalList[map[string]interface{}](data)
+	return list, nil
 }
 
 func (p *CloudmailProvider) CreateEmail(ctx context.Context) (string, string, error) {
@@ -236,84 +209,43 @@ func (p *CloudmailProvider) CreateEmail(ctx context.Context) (string, string, er
 }
 
 func (p *CloudmailProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
-	seen := map[string]int{}
-	nextResendAt := time.Now().Add(35 * time.Second)
-
+	attempts := map[string]int{}
 	publicToken := p.getSharedToken()
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
+	return pollForCode(ctx, "CloudMail", timeout, pollInterval, func() (string, error) {
 		if publicToken == "" {
-			publicToken = p.getSharedToken()
-			if publicToken == "" {
-				time.Sleep(3 * time.Second)
-				continue
+			if publicToken = p.getSharedToken(); publicToken == "" {
+				return "", fmt.Errorf("CloudMail 公开 token 获取失败")
 			}
 		}
 
 		messages, err := p.publicEmailList(publicToken, email)
 		if err != nil {
-			errStr := err.Error()
-			if strings.Contains(errStr, "token") || strings.Contains(errStr, "401") || strings.Contains(errStr, "unauthorized") {
+			if isAuthError(err) {
 				publicToken = p.refreshSharedToken()
 			}
-			time.Sleep(3 * time.Second)
-			continue
+			return "", err
 		}
 
 		for _, msg := range messages {
-			msgID, _ := msg["emailId"].(string)
-			if msgID == "" {
-				msgID, _ = msg["id"].(string)
-			}
-			if msgID == "" {
+			msgID := firstString(msg, "emailId", "id")
+			if msgID == "" || attempts[msgID] >= 5 {
 				continue
 			}
-			attempt := seen[msgID]
-			if attempt >= 5 {
-				continue
-			}
-			seen[msgID] = attempt + 1
+			attempts[msgID]++
 
-			body := ""
-			for _, field := range []string{"content", "text", "textContent", "text_content", "body", "snippet", "intro"} {
-				if v, ok := msg[field].(string); ok && v != "" {
-					body += "\n" + v
-				}
-			}
-			if htmlVal, ok := msg["html"].(string); ok && htmlVal != "" {
-				body += "\n" + stripHTML(htmlVal)
-			} else if htmlList, ok := msg["html"].([]interface{}); ok {
-				for _, h := range htmlList {
-					if hs, ok := h.(string); ok {
-						body += "\n" + stripHTML(hs)
-					}
-				}
-			}
-			if htmlVal2, ok := msg["htmlContent"].(string); ok && htmlVal2 != "" {
-				body += "\n" + stripHTML(htmlVal2)
-			}
-			subject, _ := msg["subject"].(string)
-
-			_ = subject
-			if code := extractVerificationCode(body); code != "" {
+			if code := extractVerificationCode(messageBody(msg)); code != "" {
 				return code, nil
 			}
 		}
+		return "", nil
+	})
+}
 
-		if time.Now().After(nextResendAt) {
-			nextResendAt = time.Now().Add(35 * time.Second)
-		}
-
-		time.Sleep(3 * time.Second)
-	}
-	return "", fmt.Errorf("CloudMail 验证码轮询超时 (%v)", timeout)
+// isAuthError 判断错误是否为 token 失效导致。
+func isAuthError(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "token") || strings.Contains(msg, "401") || strings.Contains(msg, "unauthorized")
 }
 
 var _ Provider = (*CloudmailProvider)(nil)
