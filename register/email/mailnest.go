@@ -1,11 +1,9 @@
 package email
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 )
@@ -38,7 +36,7 @@ func init() {
 			projectCode = mailnestDefaultProject
 		}
 		return &MailnestProvider{
-			client:      &http.Client{Timeout: 30 * time.Second},
+			client:      newHTTPClient(),
 			apiKey:      apiKey,
 			projectCode: projectCode,
 		}, nil
@@ -48,16 +46,16 @@ func init() {
 func (p *MailnestProvider) Name() string { return "mailnest" }
 
 func (p *MailnestProvider) mnPost(path string, payload interface{}) ([]byte, error) {
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", mailnestAPI+path, bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	return do(p.client, request{
+		Method: "POST",
+		URL:    mailnestAPI + path,
+		Headers: map[string]string{
+			"Authorization": "Bearer " + p.apiKey,
+			"Content-Type":  "application/json",
+		},
+		Payload: payload,
+		Label:   "MailNest POST " + path,
+	})
 }
 
 type mnResponse struct {
@@ -92,64 +90,42 @@ func (p *MailnestProvider) CreateEmail(ctx context.Context) (string, string, err
 }
 
 func (p *MailnestProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
 	seen := map[string]bool{}
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
-		payload := map[string]string{"email": email}
-		data, err := p.mnPost("/api/v1/email/receive", payload)
+	return pollForCode(ctx, "MailNest", timeout, pollInterval, func() (string, error) {
+		data, err := p.mnPost("/api/v1/email/receive", map[string]string{"email": email})
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			return "", err
 		}
 		var resp mnResponse
-		if err := json.Unmarshal(data, &resp); err != nil || resp.Code != "00000" {
-			time.Sleep(3 * time.Second)
-			continue
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return "", err
+		}
+		if resp.Code != "00000" {
+			return "", fmt.Errorf("MailNest 收信失败: %s", string(data))
 		}
 		var mails []map[string]interface{}
 		json.Unmarshal(resp.Data, &mails)
 
 		for _, mail := range mails {
-			mailID, _ := mail["id"].(string)
-			if mailID == "" {
-				mailID, _ = mail["message_id"].(string)
-			}
-			preview, _ := mail["body_preview"].(string)
-			if preview == "" {
-				preview, _ = mail["text"].(string)
-			}
-			if preview == "" {
-				preview, _ = mail["body"].(string)
-			}
+			mailID := firstString(mail, "id", "message_id")
+			preview := firstString(mail, "body_preview", "text", "body")
 			subject, _ := mail["subject"].(string)
 			fingerprint := mailID
 			if fingerprint == "" {
-				fingerprint = subject + "|" + preview
-				if len(preview) > 80 {
-					fingerprint = subject + "|" + preview[:80]
-				}
+				fingerprint = subject + "|" + truncate(preview, 80)
 			}
 			if fingerprint == "" || seen[fingerprint] {
 				continue
 			}
 			seen[fingerprint] = true
 
-			bodyText := subject + "\n" + preview
-			if code := extractVerificationCode(bodyText); code != "" {
+			if code := extractVerificationCode(subject + "\n" + preview); code != "" {
 				return code, nil
 			}
 		}
-
-		time.Sleep(3 * time.Second)
-	}
-	return "", fmt.Errorf("MailNest 验证码轮询超时 (%v)", timeout)
+		return "", nil
+	})
 }
 
 var _ Provider = (*MailnestProvider)(nil)

@@ -2,6 +2,7 @@ import { main } from '../../wailsjs/go/models';
 import { RunDiagnostics, GetApiUrl, GetApiToken, ListModels, GetSettings, ListAccounts } from '../../wailsjs/go/main/App';
 import { useState, useEffect, ReactElement } from 'react';
 import CreditsBalance from './CreditsBalance';
+import { useCopyToClipboard } from '../hooks';
 
 interface Props {
     session: main.SessionInfo | null;
@@ -42,7 +43,7 @@ export default function Dashboard({ session, loading, error, onRetry, onNavigate
     const [checking, setChecking] = useState(false);
     const [apiUrl, setApiUrl] = useState('');
     const [apiToken, setApiToken] = useState('');
-    const [copiedField, setCopiedField] = useState('');
+    const { copied: copiedField, copy } = useCopyToClipboard<string>();
     const [modelCount, setModelCount] = useState<number | null>(null);
     const [proxy, setProxy] = useState<{ enabled: boolean; port: number } | null>(null);
     const [accountMeta, setAccountMeta] = useState<{ count: number; provider: string }>({ count: 0, provider: '' });
@@ -69,14 +70,6 @@ export default function Dashboard({ session, loading, error, onRetry, onNavigate
         } finally {
             setChecking(false);
         }
-    }
-
-    async function copy(text: string, field: string) {
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopiedField(field);
-            setTimeout(() => setCopiedField(''), 2000);
-        } catch {}
     }
 
     const maskedToken = apiToken

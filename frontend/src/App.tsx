@@ -1,6 +1,6 @@
 import { Component, ErrorInfo, ReactNode, useState, useEffect, useCallback } from 'react';
 import { RefreshSession, StartLogin, CancelLogin, GetAuthStatus, Logout } from '../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../wailsjs/runtime';
+import { useWailsEvent } from './hooks';
 import { main } from '../wailsjs/go/models';
 import { LogListener } from './components/LogListener';
 import Sidebar from './components/Sidebar';
@@ -69,24 +69,20 @@ function App() {
         init();
     }, []);
 
-    useEffect(() => {
-        const handler = (result: any) => {
-            setLoginInProgress(false);
-            if (result.success) {
-                setSession({
-                    userId: result.user?.id || '',
-                    username: result.user?.username || '',
-                    email: result.user?.email || '',
-                    apiBaseUrl: result.apiBaseUrl || '',
-                });
-                setError('');
-            } else {
-                setError(result.error || '登录失败');
-            }
-        };
-        EventsOn('login-result', handler);
-        return () => { EventsOff('login-result'); };
-    }, []);
+    useWailsEvent('login-result', (result: any) => {
+        setLoginInProgress(false);
+        if (result.success) {
+            setSession({
+                userId: result.user?.id || '',
+                username: result.user?.username || '',
+                email: result.user?.email || '',
+                apiBaseUrl: result.apiBaseUrl || '',
+            });
+            setError('');
+        } else {
+            setError(result.error || '登录失败');
+        }
+    });
 
     async function init() {
         try {

@@ -4,33 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
+
+	"agnes-client/internal/jsonx"
 )
-
-var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
-
-func stripHTML(s string) string {
-	s = htmlTagRe.ReplaceAllString(s, " ")
-	var b strings.Builder
-	prevSpace := false
-	for _, r := range s {
-		if unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteRune(' ')
-				prevSpace = true
-			}
-		} else {
-			b.WriteRune(r)
-			prevSpace = false
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
 
 /*
 DuckMail / Mail.tm 兼容临时邮箱。
@@ -55,7 +34,7 @@ func init() {
 			base = duckmailDefaultBase
 		}
 		return &DuckmailProvider{
-			client:  &http.Client{Timeout: 30 * time.Second},
+			client:  newHTTPClient(),
 			baseURL: strings.TrimRight(base, "/"),
 			apiKey:  GetOption(cfg.Options, "api_key"),
 		}, nil
@@ -99,40 +78,21 @@ type duckmailDomain struct {
 }
 
 func (p *DuckmailProvider) getDomains() ([]duckmailDomain, error) {
-	req, _ := http.NewRequest("GET", p.baseURL+"/domains", nil)
-	for k, v := range p.duckmailHeaders(false, "") {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
+	raw, err := do(p.client, request{
+		Method:      "GET",
+		URL:         p.baseURL + "/domains",
+		Headers:     p.duckmailHeaders(false, ""),
+		Label:       "DuckMail 获取域名",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("DuckMail 获取域名失败: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("DuckMail 获取域名 HTTP %d", resp.StatusCode)
+	domains, ok := jsonx.UnmarshalList[duckmailDomain](raw)
+	if !ok {
+		return nil, fmt.Errorf("DuckMail 域名格式无法解析")
 	}
-	var raw json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("DuckMail 解析域名失败: %w", err)
-	}
-	// 兼容多种响应格式
-	var list []duckmailDomain
-	if err := json.Unmarshal(raw, &list); err == nil {
-		return list, nil
-	}
-	var wrapper struct {
-		Member []duckmailDomain `json:"hydra:member"`
-	}
-	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Member) > 0 {
-		return wrapper.Member, nil
-	}
-	var dataWrapper struct {
-		Data []duckmailDomain `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &dataWrapper); err == nil && len(dataWrapper.Data) > 0 {
-		return dataWrapper.Data, nil
-	}
-	return nil, fmt.Errorf("DuckMail 域名格式无法解析")
+	return domains, nil
 }
 
 func pickDuckmailDomain(domains []duckmailDomain) string {
@@ -165,55 +125,42 @@ func (p *DuckmailProvider) CreateEmail(ctx context.Context) (string, string, err
 	address := fmt.Sprintf("%s@%s", username, domain)
 	password := generateUsername(16)
 
-	payload := map[string]interface{}{"address": address, "password": password}
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", p.baseURL+"/accounts", strings.NewReader(string(body)))
-	for k, v := range p.duckmailHeaders(true, "") {
-		req.Header.Set(k, v)
+	credentials := map[string]string{"address": address, "password": password}
+	create := request{
+		Method:      "POST",
+		URL:         p.baseURL + "/accounts",
+		Headers:     p.duckmailHeaders(true, ""),
+		Payload:     credentials,
+		Label:       "DuckMail 创建邮箱",
+		AllowStatus: statusBelow400,
 	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("DuckMail 创建邮箱失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		// 重试不带 expiresIn 的请求
-		payload2 := map[string]string{"address": address, "password": password}
-		body2, _ := json.Marshal(payload2)
-		req2, _ := http.NewRequest("POST", p.baseURL+"/accounts", strings.NewReader(string(body2)))
-		for k, v := range p.duckmailHeaders(true, "") {
-			req2.Header.Set(k, v)
-		}
-		resp.Body.Close()
-		resp, err = p.client.Do(req2)
-		if err != nil {
-			return "", "", fmt.Errorf("DuckMail 创建邮箱重试失败: %w", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 201 && resp.StatusCode != 200 {
-			raw, _ := io.ReadAll(resp.Body)
-			return "", "", fmt.Errorf("DuckMail 创建邮箱 HTTP %d: %s", resp.StatusCode, string(raw))
+	if _, err := do(p.client, create); err != nil {
+		// 重试一次，部分实例首次创建会瞬时失败
+		create.AllowStatus = func(code int) bool { return code == 200 || code == 201 }
+		if _, retryErr := do(p.client, create); retryErr != nil {
+			return "", "", fmt.Errorf("DuckMail 创建邮箱重试失败: %w", retryErr)
 		}
 	}
 
 	// 获取 token
-	tokenPayload := map[string]string{"address": address, "password": password}
-	tokenBody, _ := json.Marshal(tokenPayload)
-	tokenReq, _ := http.NewRequest("POST", p.baseURL+"/token", strings.NewReader(string(tokenBody)))
-	tokenReq.Header.Set("Content-Type", "application/json")
-	tokenReq.Header.Set("Accept", "application/json")
-	tokenResp, err := p.client.Do(tokenReq)
+	tokenRaw, err := do(p.client, request{
+		Method: "POST",
+		URL:    p.baseURL + "/token",
+		Headers: map[string]string{
+			"Content-Type": "application/json",
+			"Accept":       "application/json",
+		},
+		Payload:     credentials,
+		Label:       "DuckMail 获取 token",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
-		return "", "", fmt.Errorf("DuckMail 获取 token 失败: %w", err)
-	}
-	defer tokenResp.Body.Close()
-	if tokenResp.StatusCode != 200 {
-		return "", "", fmt.Errorf("DuckMail 获取 token HTTP %d", tokenResp.StatusCode)
+		return "", "", err
 	}
 	var tokenData struct {
 		Token string `json:"token"`
 	}
-	if json.NewDecoder(tokenResp.Body).Decode(&tokenData); tokenData.Token == "" {
+	if json.Unmarshal(tokenRaw, &tokenData); tokenData.Token == "" {
 		return "", "", fmt.Errorf("DuckMail token 为空")
 	}
 	return address, tokenData.Token, nil
@@ -227,6 +174,19 @@ type duckmailMessage struct {
 	Subject string `json:"subject"`
 }
 
+// addressedTo 判断邮件收件人是否包含 email（收件人缺失时视为匹配）。
+func (m duckmailMessage) addressedTo(email string) bool {
+	if len(m.To) == 0 {
+		return true
+	}
+	for _, t := range m.To {
+		if strings.EqualFold(t.Address, email) {
+			return true
+		}
+	}
+	return false
+}
+
 type duckmailMessageDetail struct {
 	ID      string `json:"id"`
 	Subject string `json:"subject"`
@@ -235,92 +195,54 @@ type duckmailMessageDetail struct {
 }
 
 func (p *DuckmailProvider) getMessages(token string) ([]duckmailMessage, error) {
-	req, _ := http.NewRequest("GET", p.baseURL+"/messages", nil)
-	for k, v := range p.duckmailHeaders(false, token) {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
+	raw, err := do(p.client, request{
+		Method:      "GET",
+		URL:         p.baseURL + "/messages",
+		Headers:     p.duckmailHeaders(false, token),
+		Label:       "DuckMail 获取邮件列表",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var raw json.RawMessage
-	json.NewDecoder(resp.Body).Decode(&raw)
-	var list []duckmailMessage
-	if json.Unmarshal(raw, &list) == nil {
-		return list, nil
-	}
-	var wrapper struct {
-		Member []duckmailMessage `json:"hydra:member"`
-	}
-	if json.Unmarshal(raw, &wrapper) == nil {
-		return wrapper.Member, nil
-	}
-	var dataWrapper struct {
-		Data []duckmailMessage `json:"data"`
-	}
-	if json.Unmarshal(raw, &dataWrapper) == nil {
-		return dataWrapper.Data, nil
-	}
-	return nil, nil
+	list, _ := jsonx.UnmarshalList[duckmailMessage](raw)
+	return list, nil
 }
 
 func (p *DuckmailProvider) getMessageDetail(token, msgID string) (*duckmailMessageDetail, error) {
-	req, _ := http.NewRequest("GET", p.baseURL+"/messages/"+msgID, nil)
-	for k, v := range p.duckmailHeaders(false, token) {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
+	raw, err := do(p.client, request{
+		Method:      "GET",
+		URL:         p.baseURL + "/messages/" + msgID,
+		Headers:     p.duckmailHeaders(false, token),
+		Label:       "DuckMail 获取邮件详情",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
 	var detail duckmailMessageDetail
-	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+	if err := json.Unmarshal(raw, &detail); err != nil {
 		return nil, err
 	}
 	return &detail, nil
 }
 
 func (p *DuckmailProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
 	seen := map[string]bool{}
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
+	return pollForCode(ctx, "DuckMail", timeout, pollInterval, func() (string, error) {
 		messages, err := p.getMessages(token)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			return "", err
 		}
 
 		for _, msg := range messages {
 			if msg.ID == "" || seen[msg.ID] {
 				continue
 			}
-			if len(msg.To) > 0 {
-				matched := false
-				for _, t := range msg.To {
-					if strings.EqualFold(t.Address, email) {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					seen[msg.ID] = true
-					continue
-				}
+			if !msg.addressedTo(email) {
+				seen[msg.ID] = true
+				continue
 			}
 			detail, err := p.getMessageDetail(token, msg.ID)
 			if err != nil {
@@ -328,17 +250,13 @@ func (p *DuckmailProvider) WaitForCode(ctx context.Context, email, token string,
 			}
 			seen[msg.ID] = true
 
-			body := detail.Text
-			for _, h := range detail.HTML {
-				body += "\n" + stripHTML(h)
-			}
+			body := detail.Text + "\n" + htmlText(detail.HTML)
 			if code := extractVerificationCode(body); code != "" {
 				return code, nil
 			}
 		}
-		time.Sleep(3 * time.Second)
-	}
-	return "", fmt.Errorf("DuckMail 验证码轮询超时 (%v)", timeout)
+		return "", nil
+	})
 }
 
 var _ Provider = (*DuckmailProvider)(nil)

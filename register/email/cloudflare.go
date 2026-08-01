@@ -1,14 +1,14 @@
 package email
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"agnes-client/internal/jsonx"
 )
 
 /*
@@ -41,7 +41,7 @@ func init() {
 			return nil, fmt.Errorf("Cloudflare 需要配置 api_base")
 		}
 		return &CloudflareProvider{
-			client:          &http.Client{Timeout: 30 * time.Second},
+			client:          newHTTPClient(),
 			apiBase:         strings.TrimRight(base, "/"),
 			apiKey:          GetOption(cfg.Options, "api_key"),
 			authMode:        GetOption(cfg.Options, "auth_mode"),
@@ -77,37 +77,33 @@ func (p *CloudflareProvider) cfHeaders(contentType bool) map[string]string {
 }
 
 func (p *CloudflareProvider) cfGet(path string) ([]byte, error) {
-	req, _ := http.NewRequest("GET", p.apiBase+path, nil)
-	for k, v := range p.cfHeaders(false) {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("Cloudflare GET %s HTTP %d", path, resp.StatusCode)
-	}
-	return io.ReadAll(resp.Body)
+	return do(p.client, request{
+		Method:      "GET",
+		URL:         p.apiBase + path,
+		Headers:     p.cfHeaders(false),
+		Label:       "Cloudflare GET " + path,
+		AllowStatus: statusOK,
+	})
 }
 
 func (p *CloudflareProvider) cfPost(path string, payload interface{}) ([]byte, error) {
-	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", p.apiBase+path, bytes.NewReader(body))
-	for k, v := range p.cfHeaders(true) {
-		req.Header.Set(k, v)
+	return do(p.client, request{
+		Method:      "POST",
+		URL:         p.apiBase + path,
+		Headers:     p.cfHeaders(true),
+		Payload:     payload,
+		Label:       "Cloudflare POST " + path,
+		AllowStatus: statusBelow400,
+	})
+}
+
+// mailboxHeaders 是读取邮箱（列表/详情）时的鉴权头，用邮箱 token 而非 API key。
+func (p *CloudflareProvider) mailboxHeaders(token string) map[string]string {
+	h := map[string]string{"Authorization": "Bearer " + token}
+	if p.customAuth != "" {
+		h["x-custom-auth"] = p.customAuth
 	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Cloudflare POST %s HTTP %d: %s", path, resp.StatusCode, string(raw))
-	}
-	return io.ReadAll(resp.Body)
+	return h
 }
 
 type cfDomain struct {
@@ -121,18 +117,11 @@ func (p *CloudflareProvider) getDomains() ([]cfDomain, error) {
 	if err != nil {
 		return nil, fmt.Errorf("获取 Cloudflare 域名失败: %w", err)
 	}
-	var list []cfDomain
-	if err := json.Unmarshal(data, &list); err == nil {
-		return list, nil
+	list, ok := jsonx.UnmarshalList[cfDomain](data)
+	if !ok {
+		return nil, fmt.Errorf("Cloudflare 域名格式异常: %s", truncate(string(data), 200))
 	}
-	// 可能是 { data: [...] }
-	var wrapper struct {
-		Data []cfDomain `json:"data"`
-	}
-	if err := json.Unmarshal(data, &wrapper); err == nil {
-		return wrapper.Data, nil
-	}
-	return nil, fmt.Errorf("Cloudflare 域名格式异常: %s", string(data[:min(len(data), 200)]))
+	return list, nil
 }
 
 func (p *CloudflareProvider) CreateEmail(ctx context.Context) (string, string, error) {
@@ -227,167 +216,72 @@ func (p *CloudflareProvider) CreateEmail(ctx context.Context) (string, string, e
 }
 
 func (p *CloudflareProvider) getMessages(token string) ([]map[string]interface{}, error) {
-	req, _ := http.NewRequest("GET", p.apiBase+"/api/mails", nil)
-	headers := map[string]string{
-		"Authorization": "Bearer " + token,
-	}
-	if p.customAuth != "" {
-		headers["x-custom-auth"] = p.customAuth
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
+	data, err := do(p.client, request{
+		Method:      "GET",
+		URL:         p.apiBase + "/api/mails",
+		Headers:     p.mailboxHeaders(token),
+		Label:       "Cloudflare 获取邮件列表",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, _ := io.ReadAll(resp.Body)
-	var list []map[string]interface{}
-	if json.Unmarshal(data, &list) == nil {
-		return list, nil
-	}
-	var wrapper struct {
-		Data []map[string]interface{} `json:"data"`
-	}
-	if json.Unmarshal(data, &wrapper) == nil {
-		return wrapper.Data, nil
-	}
-	return nil, nil
+	list, _ := jsonx.UnmarshalList[map[string]interface{}](data)
+	return list, nil
 }
 
 func (p *CloudflareProvider) getMessageDetail(token, msgID string) (map[string]interface{}, error) {
-	url := p.apiBase + "/api/mail/" + msgID
-	req, _ := http.NewRequest("GET", url, nil)
-	headers := map[string]string{
-		"Authorization": "Bearer " + token,
-	}
-	if p.customAuth != "" {
-		headers["x-custom-auth"] = p.customAuth
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.client.Do(req)
+	data, err := do(p.client, request{
+		Method:      "GET",
+		URL:         p.apiBase + "/api/mail/" + msgID,
+		Headers:     p.mailboxHeaders(token),
+		Label:       "Cloudflare 获取邮件详情",
+		AllowStatus: statusOK,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, _ := io.ReadAll(resp.Body)
 	var result map[string]interface{}
-	if json.Unmarshal(data, &result) == nil {
-		if inner, ok := result["data"].(map[string]interface{}); ok {
-			return inner, nil
-		}
-		return result, nil
+	if json.Unmarshal(data, &result) != nil {
+		return nil, fmt.Errorf("Cloudflare 邮件详情解析失败")
 	}
-	return nil, fmt.Errorf("解析失败")
+	if inner, ok := result["data"].(map[string]interface{}); ok {
+		return inner, nil
+	}
+	return result, nil
 }
 
 func (p *CloudflareProvider) WaitForCode(ctx context.Context, email, token string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
-	seen := map[string]int{}
-	nextResendAt := time.Now().Add(35 * time.Second)
+	attempts := map[string]int{}
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
-		}
-
+	return pollForCode(ctx, "Cloudflare", timeout, pollInterval, func() (string, error) {
 		messages, err := p.getMessages(token)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			return "", err
 		}
 
 		for _, msg := range messages {
-			msgID, _ := msg["id"].(string)
-			if msgID == "" {
-				msgID, _ = msg["msgid"].(string)
-			}
-			if msgID == "" {
+			msgID := firstString(msg, "id", "msgid")
+			if msgID == "" || attempts[msgID] >= 5 {
 				continue
 			}
-			attempt := seen[msgID]
-			if attempt >= 5 {
+			attempts[msgID]++
+
+			if !recipientMatches(msg["to"], email) {
 				continue
 			}
-			seen[msgID] = attempt + 1
 
-			// 检查收件人
-			toList, _ := msg["to"].([]interface{})
-			if len(toList) > 0 {
-				matched := false
-				for _, t := range toList {
-					if tmap, ok := t.(map[string]interface{}); ok {
-						if addr, ok := tmap["address"].(string); ok && strings.EqualFold(addr, email) {
-							matched = true
-							break
-						}
-					}
-				}
-				if !matched {
-					continue
-				}
-			}
-
-			// 拼正文
-			body := ""
-			for _, field := range []string{"text", "raw", "content", "intro", "body", "snippet"} {
-				if v, ok := msg[field].(string); ok && v != "" {
-					body += "\n" + v
-				}
-			}
-			if htmlList, ok := msg["html"].([]interface{}); ok {
-				for _, h := range htmlList {
-					if hs, ok := h.(string); ok {
-						body += "\n" + stripHTML(hs)
-					}
-				}
-			}
-			subject, _ := msg["subject"].(string)
-
-			// 获取邮件详情
+			body := messageBody(msg)
 			if detail, err := p.getMessageDetail(token, msgID); err == nil {
-				for _, field := range []string{"text", "raw", "content", "intro", "body", "snippet"} {
-					if v, ok := detail[field].(string); ok && v != "" {
-						body += "\n" + v
-					}
-				}
-				if htmlList2, ok := detail["html"].([]interface{}); ok {
-					for _, h := range htmlList2 {
-						if hs, ok := h.(string); ok {
-							body += "\n" + stripHTML(hs)
-						}
-					}
-				}
-				if s, ok := detail["subject"].(string); ok && s != "" {
-					subject = s
-				}
+				body += messageBody(detail)
 			}
 
 			if code := extractVerificationCode(body); code != "" {
-				_ = subject
 				return code, nil
 			}
 		}
-
-		// 自动重发逻辑
-		if time.Now().After(nextResendAt) {
-			nextResendAt = time.Now().Add(35 * time.Second)
-		}
-
-		time.Sleep(3 * time.Second)
-	}
-	return "", fmt.Errorf("Cloudflare 验证码轮询超时 (%v)", timeout)
+		return "", nil
+	})
 }
 
 var _ Provider = (*CloudflareProvider)(nil)

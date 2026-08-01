@@ -4,7 +4,7 @@ import {
     AutoRegister, CancelAutoRegister,
     GetSettings, UpdateSettings,
 } from '../../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
+import { useWailsEvent } from '../hooks';
 
 interface LogEntry {
     time: string;
@@ -178,33 +178,26 @@ export default function RegisterPage() {
     }, [registerLogs]);
 
     // 事件监听
-    useEffect(() => {
-        const progressHandler = (p: any) => {
-            setRegisterProgress(p);
-            if (p.step === 'failed' || p.error) {
-                addLog(`${p.email}: ${p.error}`, 'error');
-            } else if (p.step === 'done') {
-                addLog(p.message || `[${p.current}/${p.total}] 完成`, 'success');
-            } else {
-                const msg = p.step === 'code_wait'
-                    ? '等待验证码...'
-                    : p.message || p.step;
-                addLog(`[${p.current}/${p.total}] ${msg}`, 'info');
-            }
-        };
-        const doneHandler = (data: any) => {
-            setRegisterRunning(false);
-            setRegisterProgress(null);
-            setRegisterResults(data.results || []);
-            addLog(`注册完成: ${data.successCount}/${data.totalCount} 成功`, 'success');
-        };
-        EventsOn('auto-register-progress', progressHandler);
-        EventsOn('auto-register-done', doneHandler);
-        return () => {
-            EventsOff('auto-register-progress');
-            EventsOff('auto-register-done');
-        };
-    }, [addLog]);
+    useWailsEvent('auto-register-progress', (p: any) => {
+        setRegisterProgress(p);
+        if (p.step === 'failed' || p.error) {
+            addLog(`${p.email}: ${p.error}`, 'error');
+        } else if (p.step === 'done') {
+            addLog(p.message || `[${p.current}/${p.total}] 完成`, 'success');
+        } else {
+            const msg = p.step === 'code_wait'
+                ? '等待验证码...'
+                : p.message || p.step;
+            addLog(`[${p.current}/${p.total}] ${msg}`, 'info');
+        }
+    });
+
+    useWailsEvent('auto-register-done', (data: any) => {
+        setRegisterRunning(false);
+        setRegisterProgress(null);
+        setRegisterResults(data.results || []);
+        addLog(`注册完成: ${data.successCount}/${data.totalCount} 成功`, 'success');
+    });
 
     const handleStart = useCallback(async () => {
         // 注册前先保存当前 provider 配置

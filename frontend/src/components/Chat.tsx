@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { ListModels, ChatStream, ListConversations, CreateConversation, SaveConversation, DeleteConversation, RenameConversation, TogglePinConversation } from '../../wailsjs/go/main/App';
 import { conversation, main } from '../../wailsjs/go/models';
+import { useCopyToClipboard } from '../hooks';
 
 interface ImageAttachment {
     id: string;
@@ -69,7 +70,7 @@ export default function ChatPage() {
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
     const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
-    const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+    const { copied: copiedIdx, copy: copyMsg } = useCopyToClipboard<number>();
     const chatRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const fileRef = useRef<HTMLInputElement>(null);
@@ -273,14 +274,6 @@ export default function ChatPage() {
         } catch (err: any) {
             console.error('重命名失败', err);
         }
-    }
-
-    async function copyMsg(text: string, idx: number) {
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopiedIdx(idx);
-            setTimeout(() => setCopiedIdx(c => (c === idx ? null : c)), 2000);
-        } catch {}
     }
 
     function clearConversation() {

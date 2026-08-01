@@ -1,41 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { GetAllAccountsCredits, GetAccountCredits } from '../../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
 import { main } from '../../wailsjs/go/models';
+import { fmtNum, paletteColor } from '../utils/format';
+import { useWailsEvent } from '../hooks';
+import Donut from './Donut';
 
 interface Props {
     session: any;
-}
-
-const PALETTE = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#0891b2', '#dc2626', '#4f46e5', '#ca8a04'];
-const fmtNum = (n: number) => n % 1 === 0 ? n.toLocaleString() : n.toFixed(2);
-
-function SmallDonut({ segments, centerValue }: { segments: { value: number; color: string }[]; centerValue: string }) {
-    const size = 120, stroke = 14;
-    const r = (size - stroke) / 2;
-    const c = 2 * Math.PI * r;
-    const total = segments.reduce((s, x) => s + x.value, 0);
-    let acc = 0;
-    return (
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="donut">
-            <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(226,232,240,0.55)" strokeWidth={stroke} />
-            {total > 0 && segments.filter(s => s.value > 0).map((s, i) => {
-                const frac = s.value / total;
-                const dash = Math.max(frac * c - 1.5, 0.1);
-                const el = (
-                    <circle key={i} cx={size / 2} cy={size / 2} r={r} fill="none"
-                        stroke={s.color} strokeWidth={stroke}
-                        strokeDasharray={`${dash} ${c - dash}`}
-                        strokeDashoffset={c * 0.25 - acc * c}
-                        style={{ transition: 'stroke-dashoffset 0.6s cubic-bezier(0.25,0.6,0.3,1)' }} />
-                );
-                acc += frac;
-                return el;
-            })}
-            <text x="50%" y="47%" textAnchor="middle" className="donut-value sm">{centerValue}</text>
-            <text x="50%" y="62%" textAnchor="middle" className="donut-label">总额度</text>
-        </svg>
-    );
 }
 
 export default function CreditsBalance({ session }: Props) {
@@ -83,14 +54,10 @@ export default function CreditsBalance({ session }: Props) {
     }, [session, fetchAll]);
 
     // 监听 credits-update 事件
-    useEffect(() => {
-        const handler = (results: main.AccountCredits[]) => {
-            setAccounts(results);
-            setLastRefresh(Date.now());
-        };
-        EventsOn('credits-update', handler);
-        return () => { EventsOff('credits-update'); };
-    }, []);
+    useWailsEvent('credits-update', (results: main.AccountCredits[]) => {
+        setAccounts(results);
+        setLastRefresh(Date.now());
+    });
 
     const totals = useMemo(() => {
         const list = accounts || [];
@@ -105,7 +72,7 @@ export default function CreditsBalance({ session }: Props) {
     const timeSince = lastRefresh ? Math.round((Date.now() - lastRefresh) / 1000) : null;
     const segments = accounts.map((ac, i) => ({
         value: ac.credits?.total_balance || 0,
-        color: PALETTE[i % PALETTE.length],
+        color: paletteColor(i),
     }));
 
     return (
@@ -126,7 +93,8 @@ export default function CreditsBalance({ session }: Props) {
 
             {accounts.length > 0 && (
                 <div className="credits-overview">
-                    <SmallDonut segments={segments} centerValue={fmtNum(totals.total)} />
+                    <Donut segments={segments} centerValue={fmtNum(totals.total)} centerLabel="总额度"
+                        size={120} stroke={14} compact />
                     <div className="credits-overview-right">
                         <div className="credits-totals-row">
                             <div>
@@ -145,7 +113,7 @@ export default function CreditsBalance({ session }: Props) {
                         <div className="credits-acct-rows">
                             {accounts.map((ac, i) => (
                                 <div key={ac.userId} className="credits-acct-row">
-                                    <span className="legend-dot" style={{ background: PALETTE[i % PALETTE.length] }} />
+                                    <span className="legend-dot" style={{ background: paletteColor(i) }} />
                                     <span className="legend-name">
                                         {ac.active && <span style={{ color: '#2563eb', marginRight: 4 }}>&#9679;</span>}
                                         {ac.username}

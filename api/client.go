@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"agnes-client/internal/jsonx"
 )
 
 type Model struct {
@@ -62,29 +64,37 @@ func New(baseURL, token string) *Client {
 	}
 }
 
+// authedRequest 创建带 Bearer 鉴权的请求；body 非 nil 时自动设置 JSON Content-Type。
+func authedRequest(method, url, token string, body []byte) (*http.Request, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
 func (c *Client) ListModels() ([]Model, error) {
 	// 尝试多个路径，BFF 可能在不同路径下提供模型列表
-	paths := []string{"/models", "/v1/models", "/api/v1/models", "/api/models"}
-	var lastErr error
-	for _, p := range paths {
-		models, err := c.listModelsAt(p)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		// 成功获取到列表（可能为空），直接返回
-		return models, nil
-	}
-	return nil, fmt.Errorf("所有模型端点均失败: %v", lastErr)
+	eps := []endpoint{{c.baseURL, "/models"}, {c.baseURL, "/v1/models"}, {c.baseURL, "/api/v1/models"}, {c.baseURL, "/api/models"}}
+	return tryEndpoints(eps, "所有模型端点均失败", func(ep endpoint) ([]Model, error) {
+		return c.listModelsAt(ep.path)
+	})
 }
 
 // listModelsAt 尝试在指定路径获取模型列表
 func (c *Client) listModelsAt(path string) ([]Model, error) {
-	req, err := http.NewRequest("GET", c.baseURL+path, nil)
+	req, err := authedRequest("GET", c.baseURL+path, c.token, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -119,45 +129,18 @@ func (c *Client) listModelsAt(path string) ([]Model, error) {
 			return nil, fmt.Errorf("路径 %s 返回空数据", path)
 		}
 
-		var arr []Model
-
-		// 1. data 本身是数组
-		if json.Unmarshal(wrapped.Data, &arr) == nil {
-			return arr, nil
-		}
-
-		// 2. data.models 是数组
-		var withModels struct {
-			Models []Model `json:"models"`
-		}
-		if json.Unmarshal(wrapped.Data, &withModels) == nil {
-			return withModels.Models, nil
-		}
-
-		// 3. data.data 是数组（套娃，OpenAI 格式）
-		var nestedData struct {
-			Data []Model `json:"data"`
-		}
-		if json.Unmarshal(wrapped.Data, &nestedData) == nil {
-			return nestedData.Data, nil
+		// data 可能是数组，也可能是 {models: [...]} / {data: [...]}（OpenAI 格式）
+		if models, ok := jsonx.UnmarshalList[Model](wrapped.Data); ok {
+			return models, nil
 		}
 
 		// data 是其他对象，返回空列表避免硬错误
 		return []Model{}, nil
 	}
 
-	// 没有外层包装，直接试数组
-	var direct []Model
-	if json.Unmarshal(raw, &direct) == nil {
-		return direct, nil
-	}
-
-	// 直接对象里的 data 数组
-	var flat struct {
-		Data []Model `json:"data"`
-	}
-	if json.Unmarshal(raw, &flat) == nil {
-		return flat.Data, nil
+	// 没有外层包装：裸数组或 {data: [...]}
+	if models, ok := jsonx.UnmarshalList[Model](raw); ok {
+		return models, nil
 	}
 
 	return nil, fmt.Errorf("无法解析 %s 响应: %s", path, string(raw[:min(len(raw), 300)]))
@@ -168,59 +151,80 @@ var chatPaths = []string{"/chat/completions", "/v1/chat/completions", "/api/v1/c
 // 聊天也可以尝试直连 AI API（不是 BFF）
 const aiAPIBase = "https://api.agnes-ai.com/api"
 
+// endpoint 是一个待尝试的 (baseURL, path) 组合。
+type endpoint struct{ base, path string }
+
 // chatEndpoints 生成所有要尝试的 (baseURL, path) 组合
-func (c *Client) chatEndpoints() []struct{ base, path string } {
+func (c *Client) chatEndpoints() []endpoint {
 	bases := []string{c.baseURL}
 	// 如果 AI API 跟 BFF 不同，也加上
 	if c.baseURL != aiAPIBase {
 		bases = append(bases, aiAPIBase)
 	}
-	var eps []struct{ base, path string }
+	var eps []endpoint
 	for _, b := range bases {
 		for _, p := range chatPaths {
-			eps = append(eps, struct{ base, path string }{b, p})
+			eps = append(eps, endpoint{b, p})
 		}
 	}
 	return eps
 }
 
-func (c *Client) Chat(req ChatRequest) (*ChatResponse, error) {
+// tryEndpoints 依次尝试候选端点，返回第一个成功的结果，全部失败时携带最后一个错误。
+func tryEndpoints[T any](eps []endpoint, failMsg string, call func(ep endpoint) (T, error)) (T, error) {
 	var lastErr error
-	for _, ep := range c.chatEndpoints() {
-		resp, err := c.chatAt(ep.base, ep.path, req)
+	for _, ep := range eps {
+		result, err := call(ep)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		return resp, nil
+		return result, nil
 	}
-	return nil, fmt.Errorf("所有聊天端点均失败: %v", lastErr)
+	var zero T
+	return zero, fmt.Errorf("%s: %v", failMsg, lastErr)
 }
 
-// chatAt 尝试在指定 baseURL+path 发送聊天请求（非流式）
-func (c *Client) chatAt(baseURL, path string, req ChatRequest) (*ChatResponse, error) {
+func (c *Client) Chat(req ChatRequest) (*ChatResponse, error) {
+	return tryEndpoints(c.chatEndpoints(), "所有聊天端点均失败", func(ep endpoint) (*ChatResponse, error) {
+		return c.chatAt(ep.base, ep.path, req)
+	})
+}
+
+// postChat 向指定 baseURL+path 发送聊天请求，并校验响应状态码。
+// 调用方负责关闭返回的 resp.Body。
+func (c *Client) postChat(baseURL, path string, req ChatRequest) (*http.Response, error) {
 	body, _ := json.Marshal(req)
 
-	r, err := http.NewRequest("POST", baseURL+path, bytes.NewReader(body))
+	r, err := authedRequest("POST", baseURL+path, c.token, body)
 	if err != nil {
 		return nil, err
 	}
-	r.Header.Set("Authorization", "Bearer "+c.token)
-	r.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(r)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode == 404 {
+		resp.Body.Close()
 		return nil, fmt.Errorf("路径 %s 不存在 (404)", path)
 	}
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(b))
 	}
+	return resp, nil
+}
+
+// chatAt 尝试在指定 baseURL+path 发送聊天请求（非流式）
+func (c *Client) chatAt(baseURL, path string, req ChatRequest) (*ChatResponse, error) {
+	resp, err := c.postChat(baseURL, path, req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 
 	var chatResp ChatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
@@ -230,43 +234,20 @@ func (c *Client) chatAt(baseURL, path string, req ChatRequest) (*ChatResponse, e
 }
 
 func (c *Client) ChatStream(req ChatRequest, onChunk func(string)) (string, error) {
-	var lastErr error
-	for _, ep := range c.chatEndpoints() {
-		full, err := c.chatStreamAt(ep.base, ep.path, req, onChunk)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		return full, nil
-	}
-	return "", fmt.Errorf("所有聊天端点均失败: %v", lastErr)
+	return tryEndpoints(c.chatEndpoints(), "所有聊天端点均失败", func(ep endpoint) (string, error) {
+		return c.chatStreamAt(ep.base, ep.path, req, onChunk)
+	})
 }
 
 // chatStreamAt 尝试在指定 baseURL+path 发送流式聊天请求
 func (c *Client) chatStreamAt(baseURL, path string, req ChatRequest, onChunk func(string)) (string, error) {
 	req.Stream = true
-	body, _ := json.Marshal(req)
 
-	r, err := http.NewRequest("POST", baseURL+path, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	r.Header.Set("Authorization", "Bearer "+c.token)
-	r.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(r)
+	resp, err := c.postChat(baseURL, path, req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == 404 {
-		return "", fmt.Errorf("路径 %s 不存在 (404)", path)
-	}
-	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API error %d: %s", resp.StatusCode, string(b))
-	}
 
 	var fullContent string
 	scanner := bufio.NewScanner(resp.Body)
@@ -331,48 +312,28 @@ var usageEndpoints = []string{
 	"/api/v1/user/billing",
 }
 
+const creditsPath = "/api/v2/subscription/credits-balance"
+
+// jwtCreditsClient 是 QueryCreditsByJWT 使用的短超时客户端。
+var jwtCreditsClient = &http.Client{Timeout: 15 * time.Second}
+
 func (c *Client) GetCreditsBalance(baseURL string) (*CreditsInfo, error) {
-	req, err := http.NewRequest("GET", baseURL+"/api/v2/subscription/credits-balance", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("credits API error %d: %s", resp.StatusCode, string(b))
-	}
-
-	var result struct {
-		Code    string      `json:"code"`
-		Message string      `json:"message"`
-		Data    CreditsInfo `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	if result.Code != "000000" {
-		return nil, fmt.Errorf("credits API: %s", result.Message)
-	}
-	return &result.Data, nil
+	return queryCredits(c.httpClient, baseURL, c.token)
 }
 
 func QueryCreditsByJWT(baseURL, jwtToken string) (*CreditsInfo, error) {
-	req, err := http.NewRequest("GET", baseURL+"/api/v2/subscription/credits-balance", nil)
+	return queryCredits(jwtCreditsClient, baseURL, jwtToken)
+}
+
+// queryCredits 用给定 token 查询额度余额。
+func queryCredits(client *http.Client, baseURL, token string) (*CreditsInfo, error) {
+	req, err := authedRequest("GET", baseURL+creditsPath, token, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+jwtToken)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -400,11 +361,10 @@ func QueryCreditsByJWT(baseURL, jwtToken string) (*CreditsInfo, error) {
 func (c *Client) GetUsage() (*UsageInfo, error) {
 	var lastErr error
 	for _, ep := range usageEndpoints {
-		req, err := http.NewRequest("GET", c.baseURL+ep, nil)
+		req, err := authedRequest("GET", c.baseURL+ep, c.token, nil)
 		if err != nil {
 			continue
 		}
-		req.Header.Set("Authorization", "Bearer "+c.token)
 		req.Header.Set("Accept", "application/json")
 
 		resp, err := c.httpClient.Do(req)

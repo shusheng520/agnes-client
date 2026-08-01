@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { GetSettings, UpdateSettings, SelectDirectory, GetProxyUrl, GetApiUrl, GetApiToken } from '../../wailsjs/go/main/App';
+import { useCopyToClipboard } from '../hooks';
 
 export default function SettingsPage() {
     const [settings, setSettings] = useState<any>(null);
@@ -8,7 +9,7 @@ export default function SettingsPage() {
     const [proxyUrl, setProxyUrl] = useState('');
     const [apiUrl, setApiUrl] = useState('');
     const [apiToken, setApiToken] = useState('');
-    const [copiedField, setCopiedField] = useState('');
+    const { copied: copiedField, copy } = useCopyToClipboard<string>();
 
     useEffect(() => { load(); }, []);
 
@@ -43,14 +44,6 @@ export default function SettingsPage() {
         if (dir) {
             setSettings((prev: any) => ({ ...prev, customAgnesPath: dir }));
         }
-    }
-
-    async function copy(text: string, field: string) {
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopiedField(field);
-            setTimeout(() => setCopiedField(''), 2000);
-        } catch { }
     }
 
     if (!settings) return <div className="page"><p>加载中...</p></div>;

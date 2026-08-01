@@ -6,7 +6,9 @@ import {
     StartCreditsPolling, StopCreditsPolling,
     GetAutoSwitchStatus, SetAutoSwitchConfig,
 } from '../../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
+import { fmtNum, fmtHM, paletteColor, PALETTE } from '../utils/format';
+import { useWailsEvent } from '../hooks';
+import Donut from './Donut';
 
 interface Props {
     session: main.SessionInfo | null;
@@ -27,10 +29,7 @@ interface HistoryPoint {
     total: number;
 }
 
-const PALETTE = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#0891b2', '#dc2626', '#4f46e5', '#ca8a04'];
 const HISTORY_KEY = 'agnes-credits-history';
-
-const fmtNum = (n: number) => n % 1 === 0 ? n.toLocaleString() : n.toFixed(2);
 
 function loadHistory(): HistoryPoint[] {
     try {
@@ -42,42 +41,6 @@ function loadHistory(): HistoryPoint[] {
 
 function saveHistory(h: HistoryPoint[]) {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(h)); } catch { }
-}
-
-/* ---------- SVG Donut ---------- */
-function Donut({ segments, size = 168, stroke = 18, centerValue, centerLabel }: {
-    segments: { value: number; color: string }[];
-    size?: number; stroke?: number;
-    centerValue: string; centerLabel: string;
-}) {
-    const r = (size - stroke) / 2;
-    const c = 2 * Math.PI * r;
-    const total = segments.reduce((s, x) => s + x.value, 0);
-    let acc = 0;
-    return (
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="donut">
-            <circle cx={size / 2} cy={size / 2} r={r} fill="none"
-                stroke="rgba(226,232,240,0.55)" strokeWidth={stroke} />
-            {total > 0 && segments.filter(s => s.value > 0).map((s, i) => {
-                const frac = s.value / total;
-                const dash = Math.max(frac * c - 1.5, 0.1);
-                const el = (
-                    <circle key={i}
-                        cx={size / 2} cy={size / 2} r={r} fill="none"
-                        stroke={s.color} strokeWidth={stroke}
-                        strokeDasharray={`${dash} ${c - dash}`}
-                        strokeDashoffset={c * 0.25 - acc * c}
-                        strokeLinecap="butt"
-                        style={{ transition: 'stroke-dashoffset 0.6s cubic-bezier(0.25,0.6,0.3,1), stroke-dasharray 0.6s cubic-bezier(0.25,0.6,0.3,1)' }}
-                    />
-                );
-                acc += frac;
-                return el;
-            })}
-            <text x="50%" y="46%" textAnchor="middle" className="donut-value">{centerValue}</text>
-            <text x="50%" y="60%" textAnchor="middle" className="donut-label">{centerLabel}</text>
-        </svg>
-    );
 }
 
 /* ---------- SVG Trend line ---------- */
@@ -102,10 +65,6 @@ function TrendChart({ points }: { points: HistoryPoint[] }) {
     const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${px(p.t).toFixed(1)},${py(p.total).toFixed(1)}`).join(' ');
     const area = `${line} L${px(xMax).toFixed(1)},${H - PAD.b} L${px(xMin).toFixed(1)},${H - PAD.b} Z`;
     const last = points[points.length - 1];
-    const fmtTime = (t: number) => {
-        const d = new Date(t);
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    };
 
     return (
         <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" preserveAspectRatio="none">
@@ -123,8 +82,8 @@ function TrendChart({ points }: { points: HistoryPoint[] }) {
             <path d={area} fill="url(#trendFill)" />
             <path d={line} fill="none" stroke="#2563eb" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             <circle cx={px(last.t)} cy={py(last.total)} r="3.5" fill="#2563eb" stroke="#fff" strokeWidth="1.5" />
-            <text x={PAD.l} y={H - 6} className="trend-tick">{fmtTime(xMin)}</text>
-            <text x={W - PAD.r} y={H - 6} textAnchor="end" className="trend-tick">{fmtTime(xMax)}</text>
+            <text x={PAD.l} y={H - 6} className="trend-tick">{fmtHM(xMin)}</text>
+            <text x={W - PAD.r} y={H - 6} textAnchor="end" className="trend-tick">{fmtHM(xMax)}</text>
             <text x={PAD.l} y={PAD.t + 4} className="trend-tick">{fmtNum(yMax)}</text>
             <text x={PAD.l} y={H - PAD.b - 4} className="trend-tick">{fmtNum(yMin)}</text>
         </svg>
@@ -194,14 +153,10 @@ export default function AccountPool({ session, onSessionChange }: Props) {
 
     useEffect(() => { refreshAccounts(); }, [session, refreshAccounts]);
 
-    useEffect(() => {
-        const handler = (result: any) => {
-            setLoginInProgress(false);
-            if (result.success) onSessionChange();
-        };
-        EventsOn('login-result', handler);
-        return () => { EventsOff('login-result'); };
-    }, [onSessionChange]);
+    useWailsEvent('login-result', (result: any) => {
+        setLoginInProgress(false);
+        if (result.success) onSessionChange();
+    });
 
     const recordSample = useCallback((map: Map<string, main.AccountCredits>) => {
         const total = Array.from(map.values()).reduce((s, ac) => s + (ac.credits?.total_balance || 0), 0);
@@ -223,41 +178,29 @@ export default function AccountPool({ session, onSessionChange }: Props) {
         recordSample(map);
     }, [recordSample]);
 
-    useEffect(() => {
-        const handler = (results: main.AccountCredits[]) => applyResults(results);
-        EventsOn('credits-update', handler);
-        return () => { EventsOff('credits-update'); };
-    }, [applyResults]);
+    useWailsEvent('credits-update', (results: main.AccountCredits[]) => applyResults(results));
 
     // Auto-switch event listener
-    useEffect(() => {
-        const handler = (evt: any) => {
-            if (evt.success) {
-                setAutoSwitchLog(prev => {
-                    const next = [...prev, `${evt.fromUsername} → ${evt.toUsername} (${evt.reason})`];
-                    return next.slice(-50);
-                });
-                // Refresh account list to reflect new active
-                refreshAccounts();
-            } else {
-                setAutoSwitchLog(prev => [...prev, `❌ ${evt.reason || '切换失败'}`].slice(-50));
-            }
-        };
-        EventsOn('auto-switch-event', handler);
-        return () => { EventsOff('auto-switch-event'); };
-    }, [refreshAccounts]);
+    useWailsEvent('auto-switch-event', (evt: any) => {
+        if (evt.success) {
+            setAutoSwitchLog(prev => {
+                const next = [...prev, `${evt.fromUsername} → ${evt.toUsername} (${evt.reason})`];
+                return next.slice(-50);
+            });
+            // Refresh account list to reflect new active
+            refreshAccounts();
+        } else {
+            setAutoSwitchLog(prev => [...prev, `❌ ${evt.reason || '切换失败'}`].slice(-50));
+        }
+    });
 
     // Auto-switch status listener
-    useEffect(() => {
-        const handler = (st: any) => {
-            setAutoSwitchEnabled(st.enabled);
-            setAutoSwitchThreshold(st.threshold);
-            setAutoSwitchExhausted(st.exhausted);
-            setAutoSwitchCurrent(st.currentUserId);
-        };
-        EventsOn('auto-switch-status', handler);
-        return () => { EventsOff('auto-switch-status'); };
-    }, []);
+    useWailsEvent('auto-switch-status', (st: any) => {
+        setAutoSwitchEnabled(st.enabled);
+        setAutoSwitchThreshold(st.threshold);
+        setAutoSwitchExhausted(st.exhausted);
+        setAutoSwitchCurrent(st.currentUserId);
+    });
 
     // Load initial auto-switch status
     useEffect(() => {
@@ -371,7 +314,7 @@ export default function AccountPool({ session, onSessionChange }: Props) {
 
     const accountColor = useMemo(() => {
         const m = new Map<string, string>();
-        accounts.forEach((a, i) => m.set(a.userId, PALETTE[i % PALETTE.length]));
+        accounts.forEach((a, i) => m.set(a.userId, paletteColor(i)));
         return m;
     }, [accounts]);
 
