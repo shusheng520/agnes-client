@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,6 +26,9 @@ import (
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+// creditsAPIBase 额度查询 API 地址（携带 JWT，必须指向官方域名）。
+const creditsAPIBase = "https://api.agnes-ai.com"
 
 type App struct {
 	ctx          context.Context
@@ -272,6 +276,9 @@ func (a *App) Chat(model string, messagesJson string) (string, error) {
 	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
 		return "", fmt.Errorf("消息格式错误: %v", err)
 	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("消息列表为空")
+	}
 	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
 	a.log.Info("发送消息 [%s]: %s", model, logPreview)
 	start := time.Now()
@@ -307,6 +314,9 @@ func (a *App) ChatStream(model string, messagesJson string, onChunk func(string)
 	var messages []api.ChatMessage
 	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
 		return "", fmt.Errorf("消息格式错误: %v", err)
+	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("消息列表为空")
 	}
 	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
 	a.log.Info("流式发送 [%s]: %s", model, logPreview)
@@ -508,10 +518,10 @@ type LoginURLResult struct {
 }
 
 func (a *App) StartLogin() (*LoginURLResult, error) {
-	state := fmt.Sprintf("%x", time.Now().UnixNano())
+	state := auth.NewState()
 	loginURL, _ := a.oauthManager.GetLoginURL(state, a.authManager)
 
-	a.log.Info("[1/7] 生成 state: %s", state)
+	a.log.Info("[1/7] 已生成随机 state")
 	a.log.Info("[2/7] 构建登录 URL: %s", loginURL[:min(60, len(loginURL))]+"...")
 	a.log.Info("[3/7] 关闭 AgnesCode 进程（防止抢占回调）")
 	debugLog("StartLogin called")
@@ -543,8 +553,18 @@ func (a *App) StartLogin() (*LoginURLResult, error) {
 			return
 		}
 
-		a.log.Info("[5/7] 收到授权码: %s... state=%s", code[:min(8, len(code))], receivedState[:min(8, len(receivedState))])
-		debugLog(fmt.Sprintf("Code received: %s... state=%s", code[:min(8, len(code))], receivedState))
+		if subtle.ConstantTimeCompare([]byte(receivedState), []byte(state)) != 1 {
+			a.log.Error("[5/7] state 不匹配，拒绝本次回调")
+			debugLog("Callback rejected: state mismatch")
+			wailsRuntime.EventsEmit(a.ctx, "login-result", map[string]interface{}{
+				"success": false,
+				"error":   "登录回调 state 不匹配，已中止登录",
+			})
+			return
+		}
+
+		a.log.Info("[5/7] 已收到授权码 (state 校验通过)")
+		debugLog("Code received, state verified")
 
 		a.log.Info("[6/7] 调用 exchange-code API 交换 token...")
 		a.log.Info("[6/7]   BFF: %s", a.authManager.GetBFFURL())
@@ -564,7 +584,6 @@ func (a *App) StartLogin() (*LoginURLResult, error) {
 		a.log.Info("[6/7] 令牌交换成功!")
 		a.log.Info("[7/7] 用户: %s (%s)", session.UserInfo.Username, session.UserInfo.Email)
 		a.log.Info("[7/7] BFF URL: %s", session.BffPublicBaseURL)
-		a.log.Info("[7/7] Token: %s...", session.AccessToken[:min(12, len(session.AccessToken))])
 		debugLog(fmt.Sprintf("Exchange SUCCESS: %s (%s)", session.UserInfo.Username, session.UserInfo.Email))
 
 		a.authManager.SetBFFURL(session.BffPublicBaseURL)
@@ -925,7 +944,8 @@ func (a *App) RemoveAccount(userID string) error {
 			a.log.Info("已删除账号: %s", stored.Username)
 
 			// if removed the active account, clear runtime state
-			if stored.UserID == a.authManager.GetSession().UserInfo.ID {
+			active := a.authManager.GetSession()
+			if active != nil && stored.UserID == active.UserInfo.ID {
 				a.authManager.ClearSession()
 				a.client = nil
 				a.proxyServer.Update("", "")
@@ -954,7 +974,7 @@ func (a *App) GetCreditsBalance() (*api.CreditsInfo, error) {
 		return nil, err
 	}
 	a.log.Info("[额度] 调用 api.agnes-ai.com/api/v2/subscription/credits-balance")
-	credits, err := a.client.GetCreditsBalance("https://api-agnes-ai.com")
+	credits, err := a.client.GetCreditsBalance(creditsAPIBase)
 	if err != nil {
 		a.log.Error("[额度] 查询失败: %v", err)
 		return nil, err
@@ -972,8 +992,8 @@ func (a *App) GetAccountCredits(userID string) (*api.CreditsInfo, error) {
 			if stored.AccessToken == "" {
 				return nil, fmt.Errorf("账号 %s token 为空", stored.Username)
 			}
-			a.log.Info("[额度] 调用 api.agnes-ai.com (token: %s...)", stored.AccessToken[:min(12, len(stored.AccessToken))])
-			credits, err := api.QueryCreditsByJWT("https://api.agnes-ai.com", stored.AccessToken)
+			a.log.Info("[额度] 调用 api.agnes-ai.com")
+			credits, err := api.QueryCreditsByJWT(creditsAPIBase, stored.AccessToken)
 			if err != nil {
 				a.log.Error("[额度] 账号 %s 查询失败: %v", stored.Username, err)
 				return nil, err
@@ -998,7 +1018,7 @@ func (a *App) GetAgnesCredential() *AgnesCredentialInfo {
 		a.log.Error("[凭证] 读取 agnes 凭据失败: %v", err)
 		return &AgnesCredentialInfo{Error: err.Error()}
 	}
-	a.log.Info("[凭证] 成功读取 agnes 凭据, JWT=%s...", ac.AgnesAPIKey[:min(20, len(ac.AgnesAPIKey))])
+	a.log.Info("[凭证] 成功读取 agnes 凭据")
 	return &AgnesCredentialInfo{
 		HasAgnesKey: ac.AgnesAPIKey != "",
 		AgnesAPIKey: ac.AgnesAPIKey,
@@ -1017,7 +1037,7 @@ func (a *App) GetCreditsBalanceByJWT() (*api.CreditsInfo, error) {
 	}
 
 	a.log.Info("[额度] 调用 api.agnes-ai.com/api/v2/subscription/credits-balance (JWT)")
-	credits, err := api.QueryCreditsByJWT("https://api.agnes-ai.com", ac.AgnesAPIKey)
+	credits, err := api.QueryCreditsByJWT(creditsAPIBase, ac.AgnesAPIKey)
 	if err != nil {
 		a.log.Error("[额度] JWT 查询失败: %v", err)
 		return nil, err
@@ -1052,7 +1072,7 @@ func (a *App) GetAllAccountsCredits() []AccountCredits {
 			results = append(results, ac)
 			continue
 		}
-		credits, err := api.QueryCreditsByJWT("https://api.agnes-ai.com", stored.AccessToken)
+		credits, err := api.QueryCreditsByJWT(creditsAPIBase, stored.AccessToken)
 		if err != nil {
 			ac.Error = err.Error()
 			a.log.Error("[额度] 账号 %s 查询失败: %v", stored.Username, err)

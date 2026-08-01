@@ -1,10 +1,13 @@
 package conversation
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -43,8 +46,19 @@ type Store struct {
 
 // NewStore creates a conversation store rooted at dir.
 func NewStore(dir string) *Store {
-	os.MkdirAll(dir, 0755)
+	os.MkdirAll(dir, 0700)
 	return &Store{dir: dir}
+}
+
+// validIDRegex 会话 ID 只允许字母数字、连字符和下划线，防止路径穿越。
+var validIDRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// pathFor 返回 ID 对应的文件路径，ID 非法时返回错误。
+func (s *Store) pathFor(id string) (string, error) {
+	if !validIDRegex.MatchString(id) {
+		return "", fmt.Errorf("非法对话 ID: %q", id)
+	}
+	return filepath.Join(s.dir, id+".json"), nil
 }
 
 // List returns all conversations sorted by pinned first, then by updatedAt desc.
@@ -63,6 +77,9 @@ func (s *Store) List() []Conversation {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
+		if !validIDRegex.MatchString(id) {
+			continue
+		}
 		conv := s.readLocked(id)
 		if conv != nil {
 			result = append(result, *conv)
@@ -91,7 +108,9 @@ func (s *Store) Save(conv Conversation) error {
 	defer s.mu.Unlock()
 
 	if conv.ID == "" {
-		conv.ID = fmt.Sprintf("%x", time.Now().UnixNano())
+		conv.ID = newID()
+	} else if !validIDRegex.MatchString(conv.ID) {
+		return fmt.Errorf("非法对话 ID: %q", conv.ID)
 	}
 	if conv.Title == "" {
 		conv.Title = "新对话"
@@ -110,7 +129,10 @@ func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	p := filepath.Join(s.dir, id+".json")
+	p, err := s.pathFor(id)
+	if err != nil {
+		return err
+	}
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -147,7 +169,10 @@ func (s *Store) TogglePin(id string) error {
 
 // readLocked reads a conversation file without locking (caller must hold mu).
 func (s *Store) readLocked(id string) *Conversation {
-	p := filepath.Join(s.dir, id+".json")
+	p, err := s.pathFor(id)
+	if err != nil {
+		return nil
+	}
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil
@@ -161,10 +186,22 @@ func (s *Store) readLocked(id string) *Conversation {
 
 // writeLocked writes a conversation file without locking (caller must hold mu).
 func (s *Store) writeLocked(conv Conversation) error {
-	p := filepath.Join(s.dir, conv.ID+".json")
+	p, err := s.pathFor(conv.ID)
+	if err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(conv, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0644)
+	return os.WriteFile(p, data, 0600)
+}
+
+// newID 生成随机的对话 ID。
+func newID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }

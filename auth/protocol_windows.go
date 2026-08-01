@@ -59,14 +59,33 @@ func IsProtocolRegistered() bool {
 	return true
 }
 
+// RedactCallbackURL 隐去回调 URL 中的敏感参数（授权码等），用于日志输出。
+func RedactCallbackURL(rawURL string) string {
+	parts := strings.SplitN(rawURL, "?", 2)
+	if len(parts) < 2 {
+		return rawURL
+	}
+	var kept []string
+	for _, pair := range strings.Split(parts[1], "&") {
+		kv := strings.SplitN(pair, "=", 2)
+		switch strings.ToLower(kv[0]) {
+		case "code", "token", "access_token", "id_token", "refresh_token":
+			kept = append(kept, kv[0]+"=<redacted>")
+		default:
+			kept = append(kept, pair)
+		}
+	}
+	return parts[0] + "?" + strings.Join(kept, "&")
+}
+
 func ParseCallbackURL(rawURL string) (code, state string, err error) {
 	if !strings.HasPrefix(rawURL, ProtocolScheme+"://") {
-		return "", "", fmt.Errorf("not an agnes:// URL: %s", rawURL)
+		return "", "", fmt.Errorf("not an agnes:// URL")
 	}
 
 	parts := strings.SplitN(rawURL, "?", 2)
 	if len(parts) < 2 {
-		return "", "", fmt.Errorf("no query string in URL: %s", rawURL)
+		return "", "", fmt.Errorf("no query string in callback URL")
 	}
 
 	params := parseQueryString(parts[1])
@@ -74,7 +93,7 @@ func ParseCallbackURL(rawURL string) (code, state string, err error) {
 	state = params["state"]
 
 	if code == "" {
-		return "", "", fmt.Errorf("no code parameter in URL: %s", rawURL)
+		return "", "", fmt.Errorf("no code parameter in callback URL")
 	}
 
 	return code, state, nil
@@ -189,7 +208,7 @@ func StartTCPServer(handler func(url string)) {
 					return
 				}
 				callbackURL := string(buf[:n])
-				debugLog(fmt.Sprintf("TCP received: %s", callbackURL))
+				debugLog(fmt.Sprintf("TCP received: %s", RedactCallbackURL(callbackURL)))
 				if callbackURL != "" {
 					handler(callbackURL)
 				}
@@ -232,7 +251,7 @@ func CheckCallbackSignal() (string, error) {
 
 func writeCallbackSignalImpl(callbackURL string) error {
 	signalFile := filepath.Join(os.TempDir(), "agnes-oauth-callback.txt")
-	return os.WriteFile(signalFile, []byte(callbackURL), 0644)
+	return os.WriteFile(signalFile, []byte(callbackURL), 0600)
 }
 
 func checkCallbackSignalImpl() (string, error) {
