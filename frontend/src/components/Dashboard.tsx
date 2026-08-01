@@ -49,14 +49,18 @@ export default function Dashboard({ session, loading, error, onRetry, onNavigate
 
     useEffect(() => {
         if (!session) return;
-        GetApiUrl().then(setApiUrl).catch(() => {});
-        GetApiToken().then(setApiToken).catch(() => {});
-        ListModels().then(ms => setModelCount(ms.length)).catch(() => setModelCount(null));
-        GetSettings().then(s => setProxy({ enabled: s.proxyEnabled, port: s.proxyPort })).catch(() => {});
+        GetApiUrl().then(setApiUrl).catch(e => console.error('获取 API 地址失败', e));
+        GetApiToken().then(setApiToken).catch(e => console.error('获取 API Token 失败', e));
+        ListModels().then(ms => setModelCount(ms.length)).catch(e => {
+            console.error('获取模型列表失败', e);
+            setModelCount(null);
+        });
+        GetSettings().then(s => setProxy({ enabled: s.proxyEnabled, port: s.proxyPort }))
+            .catch(e => console.error('读取设置失败', e));
         ListAccounts().then(list => {
             const me = list.find(a => a.userId === session.userId);
             setAccountMeta({ count: list.length, provider: me?.authProvider || '' });
-        }).catch(() => {});
+        }).catch(e => console.error('加载账号列表失败', e));
     }, [session]);
 
     async function runChecks() {

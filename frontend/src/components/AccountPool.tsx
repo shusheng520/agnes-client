@@ -182,12 +182,16 @@ export default function AccountPool({ session, onSessionChange }: Props) {
     const [autoSwitchCurrent, setAutoSwitchCurrent] = useState('');
     const [autoSwitchLog, setAutoSwitchLog] = useState<string[]>([]);
     const [autoSwitchConfiguring, setAutoSwitchConfiguring] = useState(false);
+    const [actionError, setActionError] = useState('');
 
     const refreshAccounts = useCallback(async () => {
         try {
             const list = await ListAccounts();
             setAccounts(list);
-        } catch { } finally {
+            setActionError('');
+        } catch (e: any) {
+            setActionError('加载账号列表失败: ' + (e.message || e));
+        } finally {
             setLoading(false);
         }
     }, []);
@@ -274,7 +278,10 @@ export default function AccountPool({ session, onSessionChange }: Props) {
         try {
             const results = await GetAllAccountsCredits();
             applyResults(results);
-        } catch { } finally {
+            setActionError('');
+        } catch (e: any) {
+            setActionError('查询额度失败: ' + (e.message || e));
+        } finally {
             setCreditsLoading(false);
         }
     }, [applyResults]);
@@ -332,7 +339,13 @@ export default function AccountPool({ session, onSessionChange }: Props) {
 
     const handleLogin = useCallback(async () => {
         setLoginInProgress(true);
-        try { await StartLogin(); } catch { setLoginInProgress(false); }
+        try {
+            setActionError('');
+            await StartLogin();
+        } catch (e: any) {
+            setActionError('启动登录失败: ' + (e.message || e));
+            setLoginInProgress(false);
+        }
     }, []);
 
     const handleCancelLogin = useCallback(async () => {
@@ -342,12 +355,24 @@ export default function AccountPool({ session, onSessionChange }: Props) {
 
     const handleSwitch = useCallback(async (userId: string) => {
         setSwitching(userId);
-        try { await SwitchAccount(userId); onSessionChange(); } catch { } finally { setSwitching(null); }
+        try {
+            await SwitchAccount(userId);
+            setActionError('');
+            onSessionChange();
+        } catch (e: any) {
+            setActionError('切换账号失败: ' + (e.message || e));
+        } finally { setSwitching(null); }
     }, [onSessionChange]);
 
     const handleRemove = useCallback(async (userId: string) => {
         setRemoving(userId);
-        try { await RemoveAccount(userId); onSessionChange(); } catch { } finally { setRemoving(null); }
+        try {
+            await RemoveAccount(userId);
+            setActionError('');
+            onSessionChange();
+        } catch (e: any) {
+            setActionError('删除账号失败: ' + (e.message || e));
+        } finally { setRemoving(null); }
     }, [onSessionChange]);
 
     /* ---------- Derived metrics ---------- */
@@ -406,6 +431,8 @@ export default function AccountPool({ session, onSessionChange }: Props) {
                     )}
                 </div>
             </div>
+
+            {actionError && <div className="error-card"><h3>操作失败</h3><p>{actionError}</p></div>}
 
             {loading && <div className="loading-card"><p>加载中...</p></div>}
 
@@ -570,7 +597,9 @@ export default function AccountPool({ session, onSessionChange }: Props) {
                                         setAutoSwitchConfiguring(true);
                                         try {
                                             await SetAutoSwitchConfig(on, autoSwitchThreshold);
-                                        } catch { }
+                                        } catch (err: any) {
+                                            setActionError('保存自动切换配置失败: ' + (err.message || err));
+                                        }
                                         setAutoSwitchConfiguring(false);
                                     }} />
                                 <span className="toggle-switch" />
@@ -589,7 +618,9 @@ export default function AccountPool({ session, onSessionChange }: Props) {
                                             setAutoSwitchConfiguring(true);
                                             try {
                                                 await SetAutoSwitchConfig(autoSwitchEnabled, autoSwitchThreshold);
-                                            } catch { }
+                                            } catch (err: any) {
+                                                setActionError('保存自动切换配置失败: ' + (err.message || err));
+                                            }
                                             setAutoSwitchConfiguring(false);
                                         }}
                                         disabled={autoSwitchConfiguring} />

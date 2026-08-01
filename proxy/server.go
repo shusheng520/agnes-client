@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -54,15 +55,26 @@ func (s *Server) Start(port int) error {
 		w.Write([]byte("ok"))
 	})
 
-	s.srv = &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: mux,
+	// Bind synchronously so that a failure (e.g. port already in use) is
+	// reported to the caller instead of being lost inside the serve goroutine.
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return fmt.Errorf("监听端口 %d 失败: %w", port, err)
 	}
+
+	srv := &http.Server{Handler: mux}
+	s.srv = srv
 
 	go func() {
 		s.log.Info("代理服务器已启动，监听端口 %d", port)
-		if err := s.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			s.log.Error("代理服务器异常: %v", err)
+			s.mu.Lock()
+			if s.srv == srv {
+				s.running = false
+				s.srv = nil
+			}
+			s.mu.Unlock()
 		}
 	}()
 
@@ -82,8 +94,11 @@ func (s *Server) stopLocked() {
 	if s.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		s.srv.Shutdown(ctx)
-		s.log.Info("代理服务器已停止")
+		if err := s.srv.Shutdown(ctx); err != nil {
+			s.log.Error("代理服务器关闭异常: %v", err)
+		} else {
+			s.log.Info("代理服务器已停止")
+		}
 	}
 	s.running = false
 	s.srv = nil
@@ -98,7 +113,11 @@ func (s *Server) IsRunning() bool {
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
-	if s.baseURL == "" || s.token == "" {
+	s.mu.Lock()
+	baseURL, token := s.baseURL, s.token
+	s.mu.Unlock()
+
+	if baseURL == "" || token == "" {
 		http.Error(w, `{"error":"proxy not ready: no credentials"}`, http.StatusBadGateway)
 		return
 	}
@@ -107,7 +126,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(targetPath, "/") {
 		targetPath = "/" + targetPath
 	}
-	targetURL := s.baseURL + targetPath
+	targetURL := baseURL + targetPath
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
@@ -123,7 +142,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	outReq.Header = r.Header.Clone()
-	outReq.Header.Set("Authorization", "Bearer "+s.token)
+	outReq.Header.Set("Authorization", "Bearer "+token)
 	outReq.Header.Del("Host")
 
 	resp, err := http.DefaultTransport.RoundTrip(outReq)
@@ -141,7 +160,9 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		w.Header()[k] = v
 	}
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		s.log.Error("代理响应写回失败 [%s]: %v", targetURL, err)
+	}
 
 	if s.OnRequest != nil {
 		s.OnRequest(r.Method, targetPath, resp.StatusCode, time.Since(start).Milliseconds())

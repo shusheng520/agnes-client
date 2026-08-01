@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -41,27 +42,34 @@ func Default() *Settings {
 }
 
 type Manager struct {
-	path string
+	path  string
+	dir   string
 	cache *Settings
 }
 
 func NewManager() *Manager {
 	cfgDir := filepath.Join(os.Getenv("APPDATA"), "AgnesClient")
-	os.MkdirAll(cfgDir, 0755)
 	return &Manager{
 		path:  filepath.Join(cfgDir, "settings.json"),
+		dir:   cfgDir,
 		cache: Default(),
 	}
 }
 
-func (m *Manager) Load() *Settings {
+// Load reads settings from disk. On failure the last known good settings are
+// returned together with the error so callers can surface it instead of
+// silently falling back to defaults (which would overwrite the file on Save).
+func (m *Manager) Load() (*Settings, error) {
 	data, err := os.ReadFile(m.path)
 	if err != nil {
-		return m.cache
+		if os.IsNotExist(err) {
+			return m.cache, nil
+		}
+		return m.cache, fmt.Errorf("读取设置文件失败 (%s): %w", m.path, err)
 	}
 	var s Settings
 	if err := json.Unmarshal(data, &s); err != nil {
-		return m.cache
+		return m.cache, fmt.Errorf("解析设置文件失败 (%s): %w", m.path, err)
 	}
 	if s.Theme == "" {
 		s.Theme = "light"
@@ -73,14 +81,20 @@ func (m *Manager) Load() *Settings {
 		s.ProxyPort = 58968
 	}
 	m.cache = &s
-	return m.cache
+	return m.cache, nil
 }
 
 func (m *Manager) Save(s *Settings) error {
 	m.cache = s
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("序列化设置失败: %w", err)
 	}
-	return os.WriteFile(m.path, data, 0644)
+	if err := os.MkdirAll(m.dir, 0755); err != nil {
+		return fmt.Errorf("创建配置目录失败 (%s): %w", m.dir, err)
+	}
+	if err := os.WriteFile(m.path, data, 0644); err != nil {
+		return fmt.Errorf("写入设置文件失败 (%s): %w", m.path, err)
+	}
+	return nil
 }

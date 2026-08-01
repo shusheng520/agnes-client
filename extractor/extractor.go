@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -64,6 +65,9 @@ func (e *AgnesExtractor) extractKey(localStatePath string) ([]byte, error) {
 	}
 
 	// Strip "DPAPI" (5-byte header)
+	if len(decoded) <= 5 {
+		return nil, fmt.Errorf("encrypted_key 格式无效: 长度 %d 小于 DPAPI 头部", len(decoded))
+	}
 	blob := decoded[5:]
 
 	return DecryptDPAPI(blob)
@@ -76,6 +80,10 @@ func (e *AgnesExtractor) decryptSession(sessionPath string, key []byte) (*Sessio
 	}
 
 	// Format: "v10" (3B) + nonce (12B) + ciphertext + tag (16B)
+	const minLen = 3 + 12 + 16
+	if len(data) < minLen {
+		return nil, fmt.Errorf("会话文件 %s 格式无效: 长度 %d 小于 %d", sessionPath, len(data), minLen)
+	}
 	nonce := data[3:15]
 	encrypted := data[15:]
 	tag := encrypted[len(encrypted)-16:]

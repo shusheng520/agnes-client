@@ -83,6 +83,7 @@ export default function ChatPage() {
     const [currentConvId, setCurrentConvId] = useState<string | null>(null);
     const [renamingId, setRenamingId] = useState<string | null>(null);
     const [renameValue, setRenameValue] = useState('');
+    const [convError, setConvError] = useState('');
 
     const selectedDesc = models.find(m => m.id === selectedModel)?.description || '';
     const exchangeCount = messages.filter(m => m.role === 'assistant').length;
@@ -91,7 +92,11 @@ export default function ChatPage() {
     function loadConversations() {
         ListConversations().then(list => {
             setConversations(list);
-        }).catch(() => {});
+            setConvError('');
+        }).catch((e: any) => {
+            console.error('加载对话列表失败', e);
+            setConvError('加载对话列表失败: ' + (e.message || e));
+        });
     }
 
     // 初始化
@@ -174,7 +179,10 @@ export default function ChatPage() {
 
         const title = deriveTitle(messages);
         const msgs = messagesToConvMessages(messages);
-        SaveConversation(id, title, JSON.stringify(msgs)).catch(() => {});
+        SaveConversation(id, title, JSON.stringify(msgs)).catch((e: any) => {
+            console.error('保存对话失败', e);
+            setConvError('保存对话失败: ' + (e.message || e));
+        });
     }
 
     function deriveTitle(msgs: Message[]): string {
@@ -294,12 +302,15 @@ export default function ChatPage() {
         const imgs = attachments;
 
         // 如果没有当前对话，自动创建
-        if (!currentConvId) {
+        let convId = currentConvId;
+        if (!convId) {
             try {
                 const conv = await CreateConversation();
+                convId = conv.id;
                 setCurrentConvId(conv.id);
             } catch (e: any) {
                 console.error('创建对话失败', e);
+                setConvError('创建对话失败，本次对话将不会被保存: ' + (e.message || e));
             }
         }
 
@@ -314,9 +325,11 @@ export default function ChatPage() {
 
         // 自动更新标题（首次用户消息后）
         const hasUserMsg = messages.some(m => m.role === 'user');
-        if (currentConvId && !hasUserMsg) {
+        if (convId && !hasUserMsg) {
             const title = msg.length > 40 ? msg.substring(0, 40) + '...' : msg;
-            RenameConversation(currentConvId, title || '新对话').catch(() => {});
+            RenameConversation(convId, title || '新对话').catch((e: any) => {
+                console.error('重命名对话失败', e);
+            });
         }
 
         try {
@@ -339,12 +352,15 @@ export default function ChatPage() {
                 next.pop();
                 next.push({ role: 'assistant', content: finalContent });
                 // 持久化
-                if (currentConvId) {
+                if (convId) {
                     const title = deriveTitle(next);
                     const msgs = messagesToConvMessages(next);
-                    SaveConversation(currentConvId, title, JSON.stringify(msgs)).then(() => {
+                    SaveConversation(convId, title, JSON.stringify(msgs)).then(() => {
                         loadConversations();
-                    }).catch(() => {});
+                    }).catch((e: any) => {
+                        console.error('保存对话失败', e);
+                        setConvError('保存对话失败: ' + (e.message || e));
+                    });
                 }
                 return next;
             });
@@ -414,6 +430,7 @@ export default function ChatPage() {
                         + 新对话
                     </button>
                 </div>
+                {convError && <div className="conv-empty conv-error">{convError}</div>}
                 <div className="conv-list">
                     {sidebarConvList.length === 0 ? (
                         <div className="conv-empty">暂无对话，点击上方创建</div>

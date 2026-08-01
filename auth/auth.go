@@ -30,7 +30,7 @@ func debugLog(msg string) {
 		return
 	}
 	defer f.Close()
-	f.WriteString(fmt.Sprintf("[%s] [auth] %s\n", time.Now().Format("15:04:05.000"), msg))
+	_, _ = f.WriteString(fmt.Sprintf("[%s] [auth] %s\n", time.Now().Format("15:04:05.000"), msg))
 }
 
 func min(a, b int) int {
@@ -130,7 +130,10 @@ func (m *Manager) ExchangeCode(code, state string) (*Session, error) {
 		ClientID:    ClientID,
 	}
 
-	payload, _ := json.Marshal(body)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("序列化交换请求失败: %w", err)
+	}
 	exchangeURL := bff + ExchangePath
 	debugLog(fmt.Sprintf("ExchangeCode: POST %s, body=%s", exchangeURL, string(payload)))
 	resp, err := http.Post(exchangeURL, "application/json", strings.NewReader(string(payload)))
@@ -140,7 +143,11 @@ func (m *Manager) ExchangeCode(code, state string) (*Session, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		debugLog(fmt.Sprintf("ExchangeCode: read error: %v", err))
+		return nil, fmt.Errorf("读取交换响应失败: %w", err)
+	}
 	debugLog(fmt.Sprintf("ExchangeCode: HTTP %d, response=%s", resp.StatusCode, string(raw[:min(500, len(raw))])))
 	var xr exchangeResponse
 	if err := json.Unmarshal(raw, &xr); err != nil {
@@ -193,7 +200,10 @@ func (m *Manager) RefreshToken() (*Session, error) {
 		return nil, fmt.Errorf("未登录")
 	}
 
-	req, _ := http.NewRequest("POST", bff+RefreshPath, nil)
+	req, err := http.NewRequest("POST", bff+RefreshPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构建刷新请求失败: %w", err)
+	}
 	req.Header.Set("Authorization", "Bearer "+session.AccessToken)
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -203,7 +213,10 @@ func (m *Manager) RefreshToken() (*Session, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取刷新响应失败: %w", err)
+	}
 	var rr refreshResponse
 	if err := json.Unmarshal(raw, &rr); err != nil {
 		return nil, fmt.Errorf("解析刷新响应失败: %w", err)
@@ -218,6 +231,10 @@ func (m *Manager) RefreshToken() (*Session, error) {
 	}
 
 	m.mu.Lock()
+	if m.session == nil {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("会话已失效")
+	}
 	m.session.AccessToken = rr.Data.AccessToken
 	session = m.session
 	m.mu.Unlock()

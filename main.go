@@ -26,7 +26,13 @@ func debugLog(msg string) {
 		return
 	}
 	defer f.Close()
-	f.WriteString(fmt.Sprintf("[%s] %s\n", time.Now().Format("15:04:05.000"), msg))
+	_, _ = f.WriteString(fmt.Sprintf("[%s] %s\n", time.Now().Format("15:04:05.000"), msg))
+}
+
+func removeLockFile(lockFile string) {
+	if err := os.Remove(lockFile); err != nil && !os.IsNotExist(err) {
+		debugLog(fmt.Sprintf("Lock file removal failed: %v", err))
+	}
 }
 
 //go:embed all:frontend/dist
@@ -69,14 +75,22 @@ func main() {
 		if _, err := os.Stat(lockFile); err == nil {
 			debugLog("Lock file exists, writing signal file")
 			// Fallback: write signal file
-			auth.WriteCallbackSignal(protocolArg)
+			if err := auth.WriteCallbackSignal(protocolArg); err != nil {
+				debugLog(fmt.Sprintf("Signal file write FAILED: %v", err))
+				fmt.Fprintf(os.Stderr, "无法将登录回调传递给已运行的实例: %v\n", err)
+				os.Exit(1)
+			}
 			debugLog("Signal file written, exiting")
 			return
 		}
 		debugLog("No lock file - first instance, starting normally")
 	}
-	os.WriteFile(lockFile, []byte("1"), 0644)
-	defer os.Remove(lockFile)
+	if err := os.WriteFile(lockFile, []byte("1"), 0644); err != nil {
+		// Not fatal: the app still runs, but the single-instance guard is off.
+		debugLog(fmt.Sprintf("Lock file write failed: %v", err))
+		fmt.Fprintf(os.Stderr, "警告: 无法写入实例锁文件 %s: %v\n", lockFile, err)
+	}
+	defer removeLockFile(lockFile)
 
 	app := NewApp()
 
@@ -128,8 +142,11 @@ func main() {
 			})
 
 			// Cleanup old login profiles
-			auth.CleanupOldProfiles()
-			debugLog("Old profiles cleaned up")
+			if err := auth.CleanupOldProfiles(); err != nil {
+				debugLog(fmt.Sprintf("Old profile cleanup failed: %v", err))
+			} else {
+				debugLog("Old profiles cleaned up")
+			}
 
 			// Handle protocol callback from command-line argument
 			if protocolArg != "" {
@@ -149,6 +166,9 @@ func main() {
 	})
 
 	if runErr != nil {
-		println("Error:", runErr.Error())
+		debugLog(fmt.Sprintf("wails.Run failed: %v", runErr))
+		fmt.Fprintf(os.Stderr, "启动失败: %v\n", runErr)
+		removeLockFile(lockFile)
+		os.Exit(1)
 	}
 }

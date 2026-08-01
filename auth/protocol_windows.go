@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -36,16 +37,24 @@ func RegisterProtocol() error {
 	if err != nil {
 		return fmt.Errorf("failed to create protocol key: %w", err)
 	}
-	key.SetStringValue("", "URL:"+ProtocolDesc)
-	key.SetStringValue("URL Protocol", "")
+	if err := key.SetStringValue("", "URL:"+ProtocolDesc); err != nil {
+		key.Close()
+		return fmt.Errorf("failed to set protocol description: %w", err)
+	}
+	if err := key.SetStringValue("URL Protocol", ""); err != nil {
+		key.Close()
+		return fmt.Errorf("failed to set URL Protocol value: %w", err)
+	}
 	key.Close()
 
 	cmdKey, _, err := registry.CreateKey(registry.CLASSES_ROOT, keyPath, registry.ALL_ACCESS)
 	if err != nil {
 		return fmt.Errorf("failed to create command key: %w", err)
 	}
-	cmdKey.SetStringValue("", fmt.Sprintf(`"%s" "%%1"`, exePath))
-	cmdKey.Close()
+	defer cmdKey.Close()
+	if err := cmdKey.SetStringValue("", fmt.Sprintf(`"%s" "%%1"`, exePath)); err != nil {
+		return fmt.Errorf("failed to set command value: %w", err)
+	}
 
 	return nil
 }
@@ -96,12 +105,14 @@ func parseQueryString(query string) map[string]string {
 	return params
 }
 
-func EnsureProtocolRegistered() {
-	if !IsProtocolRegistered() {
-		if err := RegisterProtocol(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to register agnes:// protocol: %v\n", err)
-		}
+func EnsureProtocolRegistered() error {
+	if IsProtocolRegistered() {
+		return nil
 	}
+	if err := RegisterProtocol(); err != nil {
+		return fmt.Errorf("failed to register agnes:// protocol: %w", err)
+	}
+	return nil
 }
 
 // OpenLoginURL opens the login URL in a completely isolated browser profile.
@@ -154,13 +165,20 @@ func OpenLoginURL(loginURL string) error {
 }
 
 // CleanupOldProfiles removes leftover login profile directories.
-func CleanupOldProfiles() {
-	entries, _ := os.ReadDir(os.TempDir())
+func CleanupOldProfiles() error {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		return fmt.Errorf("failed to list temp dir: %w", err)
+	}
+	var errs []error
 	for _, e := range entries {
 		if e.IsDir() && strings.HasPrefix(e.Name(), "agnes-login-") {
-			os.RemoveAll(filepath.Join(os.TempDir(), e.Name()))
+			if err := os.RemoveAll(filepath.Join(os.TempDir(), e.Name())); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // --- TCP-based IPC (replaces broken named pipe) ---
