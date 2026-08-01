@@ -32,17 +32,20 @@ func NewOAuthLoginManager() *OAuthLoginManager {
 }
 
 func (m *OAuthLoginManager) Start() error {
-	EnsureProtocolRegistered()
+	err := EnsureProtocolRegistered()
 	m.StartPolling()
-	return nil
+	return err
 }
 
 func (m *OAuthLoginManager) Stop() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.server != nil {
-		m.server.Close()
+		err := m.server.Close()
 		m.server = nil
+		if err != nil {
+			return fmt.Errorf("failed to close callback server: %w", err)
+		}
 	}
 	return nil
 }
@@ -66,8 +69,8 @@ func (m *OAuthLoginManager) WaitForResult(timeout time.Duration) (code, state st
 	}
 }
 
-func (m *OAuthLoginManager) Cancel() {
-	m.Stop()
+func (m *OAuthLoginManager) Cancel() error {
+	return m.Stop()
 }
 
 // StartPolling polls for signal files from other instances.
@@ -88,27 +91,38 @@ func (m *OAuthLoginManager) StartPolling() {
 // KillAgnesCode kills all AgnesCode processes to prevent it from intercepting the agnes:// callback.
 func KillAgnesCode() {
 	debugLog("[Login] Killing AgnesCode processes...")
-	exec.Command("taskkill", "/F", "/IM", "AgnesCode.exe").Run()
+	// taskkill fails when the process is not running, which is expected here.
+	if err := exec.Command("taskkill", "/F", "/IM", "AgnesCode.exe").Run(); err != nil {
+		debugLog(fmt.Sprintf("[Login] taskkill AgnesCode.exe: %v", err))
+	}
 	// Also kill any Electron child processes that might be AgnesCode
-	exec.Command("taskkill", "/F", "/IM", "electron.exe").Run()
+	if err := exec.Command("taskkill", "/F", "/IM", "electron.exe").Run(); err != nil {
+		debugLog(fmt.Sprintf("[Login] taskkill electron.exe: %v", err))
+	}
 	time.Sleep(500 * time.Millisecond)
 	debugLog("[Login] AgnesCode processes killed")
 }
 
 // LaunchBrowser opens the system browser with an isolated profile for login.
 func (m *OAuthLoginManager) LaunchBrowser(loginURL string, state string) error {
-	m.Stop()
+	if err := m.Stop(); err != nil {
+		debugLog(fmt.Sprintf("[Login] stop previous callback server: %v", err))
+	}
 	m.codeCh = make(chan callbackResult, 1)
 
 	// Kill AgnesCode first to prevent it from intercepting the agnes:// callback
 	KillAgnesCode()
 
 	// Re-register our protocol handler (in case AgnesCode re-registered it)
-	EnsureProtocolRegistered()
+	if err := EnsureProtocolRegistered(); err != nil {
+		return fmt.Errorf("agnes:// 协议注册失败，登录回调无法接收: %w", err)
+	}
 
 	// Open the system browser with isolated profile
 	if err := OpenLoginURL(loginURL); err != nil {
-		m.Stop()
+		if stopErr := m.Stop(); stopErr != nil {
+			debugLog(fmt.Sprintf("[Login] stop callback server after failure: %v", stopErr))
+		}
 		return fmt.Errorf("failed to open browser: %w", err)
 	}
 
@@ -150,7 +164,9 @@ func (m *OAuthLoginManager) handleCallback(w http.ResponseWriter, r *http.Reques
 	// Shut down the server after a short delay
 	go func() {
 		time.Sleep(3 * time.Second)
-		m.Stop()
+		if err := m.Stop(); err != nil {
+			debugLog(fmt.Sprintf("[Login] stop callback server: %v", err))
+		}
 	}()
 }
 

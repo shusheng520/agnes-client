@@ -53,53 +53,83 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // -------- 工具函数 --------
 
-func randomString(n int) string {
+func randomString(n int) (string, error) {
 	b := make([]byte, n)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("随机数生成失败: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
-func randomDigits(n int) string {
+func randomDigits(n int) (string, error) {
 	const chars = "0123456789"
 	b := make([]byte, n)
 	for i := range b {
-		idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
-		b[i] = chars[idx.Int64()]
+		idx, err := randomInt(len(chars))
+		if err != nil {
+			return "", err
+		}
+		b[i] = chars[idx]
 	}
-	return string(b)
+	return string(b), nil
 }
 
-func randomPassword(n int) string {
+func randomPassword(n int) (string, error) {
 	const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const lower = "abcdefghijklmnopqrstuvwxyz"
 	const digits = "0123456789"
 	const special = "!@#$%^&*"
 	all := upper + lower + digits + special
 
+	pick := func(set string) (byte, error) {
+		i, err := randomInt(len(set))
+		if err != nil {
+			return 0, err
+		}
+		return set[i], nil
+	}
+
 	b := make([]byte, n)
-	b[0] = upper[randomInt(len(upper))]
-	b[1] = lower[randomInt(len(lower))]
-	b[2] = digits[randomInt(len(digits))]
-	b[3] = special[randomInt(len(special))]
-	for i := 4; i < n; i++ {
-		b[i] = all[randomInt(len(all))]
+	sets := []string{upper, lower, digits, special}
+	for i, set := range sets {
+		c, err := pick(set)
+		if err != nil {
+			return "", err
+		}
+		b[i] = c
+	}
+	for i := len(sets); i < n; i++ {
+		c, err := pick(all)
+		if err != nil {
+			return "", err
+		}
+		b[i] = c
 	}
 	for i := range b {
-		j := randomInt(n)
+		j, err := randomInt(n)
+		if err != nil {
+			return "", err
+		}
 		b[i], b[j] = b[j], b[i]
 	}
-	return string(b)
+	return string(b), nil
 }
 
-func randomInt(max int) int {
-	n, _ := rand.Int(rand.Reader, big.NewInt(int64(max)))
-	return int(n.Int64())
+func randomInt(max int) (int, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return 0, fmt.Errorf("随机数生成失败: %w", err)
+	}
+	return int(n.Int64()), nil
 }
 
 // -------- HTTP 请求 --------
 
 func apiPost(path string, body interface{}) ([]byte, error) {
-	payload, _ := json.Marshal(body)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("序列化请求失败: %w", err)
+	}
 	url := apiBase + path
 	req, err := http.NewRequest("POST", url, strings.NewReader(string(payload)))
 	if err != nil {
@@ -116,7 +146,10 @@ func apiPost(path string, body interface{}) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %w", err)
+	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
 	}
@@ -124,7 +157,10 @@ func apiPost(path string, body interface{}) ([]byte, error) {
 }
 
 func apiPostAuth(path string, body interface{}, token string) ([]byte, error) {
-	payload, _ := json.Marshal(body)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("序列化请求失败: %w", err)
+	}
 	url := apiBase + path
 	req, err := http.NewRequest("POST", url, strings.NewReader(string(payload)))
 	if err != nil {
@@ -142,7 +178,10 @@ func apiPostAuth(path string, body interface{}, token string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %w", err)
+	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
 	}
@@ -186,9 +225,14 @@ func checkCtx(ctx context.Context) bool {
 // 通过 cb 回调推送进度，返回注册结果。
 func RegisterOne(ctx context.Context, provider email.Provider, cb StepCallback) *Result {
 	total := 1
-	res := &Result{
-		Password: randomPassword(passwordLength),
+	res := &Result{}
+	password, err := randomPassword(passwordLength)
+	if err != nil {
+		res.Error = err.Error()
+		cb(Progress{Current: 1, Total: total, Step: "failed", Error: res.Error})
+		return res
 	}
+	res.Password = password
 
 	// ---- Step 1: 创建邮箱 ----
 	if !checkCtx(ctx) {
@@ -328,7 +372,12 @@ func RegisterOne(ctx context.Context, provider email.Provider, cb StepCallback) 
 	cb(Progress{Current: 1, Total: total, Step: "auth_code", Email: emailAddr, Message: "登录成功，获取授权码..."})
 
 	// ---- Step 6: 发 OAuth 授权码 ----
-	state := randomString(16)
+	state, err := randomString(16)
+	if err != nil {
+		res.Error = err.Error()
+		cb(Progress{Current: 1, Total: total, Step: "failed", Email: emailAddr, Error: res.Error})
+		return res
+	}
 	authCodeBody := map[string]interface{}{
 		"redirect_uri": "agnes://auth/callback",
 		"state":        state,
@@ -378,7 +427,12 @@ func RegisterOne(ctx context.Context, provider email.Provider, cb StepCallback) 
 		"state":        state,
 		"client_id":    "agnes-code",
 	}
-	exchangePayload, _ := json.Marshal(exchangeBody)
+	exchangePayload, err := json.Marshal(exchangeBody)
+	if err != nil {
+		res.Error = fmt.Sprintf("BFF 交换请求序列化失败: %v", err)
+		cb(Progress{Current: 1, Total: total, Step: "failed", Email: emailAddr, Error: res.Error})
+		return res
+	}
 	exchangeURL := bffBase + "/api/v1/code/auth/exchange-code"
 
 	req, err := http.NewRequest("POST", exchangeURL, strings.NewReader(string(exchangePayload)))
@@ -397,7 +451,12 @@ func RegisterOne(ctx context.Context, provider email.Provider, cb StepCallback) 
 	}
 	defer exchangeResp.Body.Close()
 
-	exchangeRaw, _ := io.ReadAll(exchangeResp.Body)
+	exchangeRaw, err := io.ReadAll(exchangeResp.Body)
+	if err != nil {
+		res.Error = fmt.Sprintf("BFF 交换响应读取失败: %v", err)
+		cb(Progress{Current: 1, Total: total, Step: "failed", Email: emailAddr, Error: res.Error})
+		return res
+	}
 	if exchangeResp.StatusCode != 200 {
 		res.Error = fmt.Sprintf("BFF 交换 HTTP %d: %s", exchangeResp.StatusCode, string(exchangeRaw))
 		cb(Progress{Current: 1, Total: total, Step: "failed", Email: emailAddr, Error: res.Error})

@@ -21,8 +21,9 @@ func NewProber() *Prober {
 	return &Prober{}
 }
 
+// ProbeAll is not usable without an API client: use ProbeWithClient instead.
 func (p *Prober) ProbeAll() ([]ProbeResult, error) {
-	return nil, nil
+	return nil, fmt.Errorf("ProbeAll 需要 API 客户端，请使用 ProbeWithClient")
 }
 
 // fmtLatency formats a probe round-trip duration in a human-friendly, sub-second

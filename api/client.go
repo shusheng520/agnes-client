@@ -122,7 +122,7 @@ func (c *Client) listModelsAt(path string) ([]Model, error) {
 		var arr []Model
 
 		// 1. data 本身是数组
-		if json.Unmarshal(wrapped.Data, &arr) == nil {
+		if json.Unmarshal(wrapped.Data, &arr) == nil && len(arr) > 0 {
 			return arr, nil
 		}
 
@@ -130,7 +130,7 @@ func (c *Client) listModelsAt(path string) ([]Model, error) {
 		var withModels struct {
 			Models []Model `json:"models"`
 		}
-		if json.Unmarshal(wrapped.Data, &withModels) == nil {
+		if json.Unmarshal(wrapped.Data, &withModels) == nil && len(withModels.Models) > 0 {
 			return withModels.Models, nil
 		}
 
@@ -138,17 +138,17 @@ func (c *Client) listModelsAt(path string) ([]Model, error) {
 		var nestedData struct {
 			Data []Model `json:"data"`
 		}
-		if json.Unmarshal(wrapped.Data, &nestedData) == nil {
+		if json.Unmarshal(wrapped.Data, &nestedData) == nil && len(nestedData.Data) > 0 {
 			return nestedData.Data, nil
 		}
 
-		// data 是其他对象，返回空列表避免硬错误
-		return []Model{}, nil
+		// data 是其他形状，报错让调用方继续尝试其他路径
+		return nil, fmt.Errorf("路径 %s 返回无法识别的模型数据: %s", path, string(wrapped.Data[:min(len(wrapped.Data), 300)]))
 	}
 
 	// 没有外层包装，直接试数组
 	var direct []Model
-	if json.Unmarshal(raw, &direct) == nil {
+	if json.Unmarshal(raw, &direct) == nil && len(direct) > 0 {
 		return direct, nil
 	}
 
@@ -156,7 +156,7 @@ func (c *Client) listModelsAt(path string) ([]Model, error) {
 	var flat struct {
 		Data []Model `json:"data"`
 	}
-	if json.Unmarshal(raw, &flat) == nil {
+	if json.Unmarshal(raw, &flat) == nil && len(flat.Data) > 0 {
 		return flat.Data, nil
 	}
 
@@ -199,7 +199,10 @@ func (c *Client) Chat(req ChatRequest) (*ChatResponse, error) {
 
 // chatAt 尝试在指定 baseURL+path 发送聊天请求（非流式）
 func (c *Client) chatAt(baseURL, path string, req ChatRequest) (*ChatResponse, error) {
-	body, _ := json.Marshal(req)
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("序列化请求失败: %w", err)
+	}
 
 	r, err := http.NewRequest("POST", baseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -234,6 +237,11 @@ func (c *Client) ChatStream(req ChatRequest, onChunk func(string)) (string, erro
 	for _, ep := range c.chatEndpoints() {
 		full, err := c.chatStreamAt(ep.base, ep.path, req, onChunk)
 		if err != nil {
+			// Once content has been streamed to the caller, retrying another
+			// endpoint would duplicate it: surface the error instead.
+			if full != "" {
+				return full, err
+			}
 			lastErr = err
 			continue
 		}
@@ -242,10 +250,22 @@ func (c *Client) ChatStream(req ChatRequest, onChunk func(string)) (string, erro
 	return "", fmt.Errorf("所有聊天端点均失败: %v", lastErr)
 }
 
+// truncateForError shortens a payload so it can be embedded in an error message.
+func truncateForError(s string) string {
+	const limit = 200
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "..."
+}
+
 // chatStreamAt 尝试在指定 baseURL+path 发送流式聊天请求
 func (c *Client) chatStreamAt(baseURL, path string, req ChatRequest, onChunk func(string)) (string, error) {
 	req.Stream = true
-	body, _ := json.Marshal(req)
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", fmt.Errorf("序列化请求失败: %w", err)
+	}
 
 	r, err := http.NewRequest("POST", baseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -270,6 +290,8 @@ func (c *Client) chatStreamAt(baseURL, path string, req ChatRequest, onChunk fun
 
 	var fullContent string
 	scanner := bufio.NewScanner(resp.Body)
+	// SSE chunks (e.g. multimodal payloads) can exceed the 64KB default limit.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -288,7 +310,7 @@ func (c *Client) chatStreamAt(baseURL, path string, req ChatRequest, onChunk fun
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return fullContent, fmt.Errorf("解析流式数据块失败: %w (%s)", err, truncateForError(data))
 		}
 		if len(chunk.Choices) > 0 {
 			content := chunk.Choices[0].Delta.Content
@@ -298,7 +320,10 @@ func (c *Client) chatStreamAt(baseURL, path string, req ChatRequest, onChunk fun
 			}
 		}
 	}
-	return fullContent, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return fullContent, fmt.Errorf("读取流式响应失败: %w", err)
+	}
+	return fullContent, nil
 }
 
 type CreditsInfo struct {
@@ -402,6 +427,7 @@ func (c *Client) GetUsage() (*UsageInfo, error) {
 	for _, ep := range usageEndpoints {
 		req, err := http.NewRequest("GET", c.baseURL+ep, nil)
 		if err != nil {
+			lastErr = fmt.Errorf("%s 请求构建失败: %w", ep, err)
 			continue
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -413,8 +439,12 @@ func (c *Client) GetUsage() (*UsageInfo, error) {
 			continue
 		}
 
-		raw, _ := io.ReadAll(resp.Body)
+		raw, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if readErr != nil {
+			lastErr = fmt.Errorf("%s 响应读取失败: %w", ep, readErr)
+			continue
+		}
 
 		if resp.StatusCode == 200 && len(raw) > 0 {
 			return &UsageInfo{

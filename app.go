@@ -93,12 +93,30 @@ func (a *App) startup(ctx context.Context) {
 		a.log.Info("OAuth 登录管理器已就绪 (agnes:// 协议)")
 	}
 
-	s := a.settings.Load()
+	s := a.loadSettings()
 	if s.ProxyEnabled {
 		if err := a.proxyServer.Start(s.ProxyPort); err != nil {
 			a.log.Error("代理启动失败: %v", err)
 		}
 	}
+}
+
+// loadSettings reads the settings, logging read failures instead of hiding them.
+func (a *App) loadSettings() *settings.Settings {
+	cfg, err := a.settings.Load()
+	if err != nil {
+		a.log.Error("设置读取失败，沿用上次已知配置: %v", err)
+	}
+	return cfg
+}
+
+// saveSettings persists the settings, logging failures so they are not lost.
+func (a *App) saveSettings(cfg *settings.Settings) error {
+	if err := a.settings.Save(cfg); err != nil {
+		a.log.Error("设置保存失败: %v", err)
+		return err
+	}
+	return nil
 }
 
 func (a *App) initClient(baseURL, token string) {
@@ -107,7 +125,7 @@ func (a *App) initClient(baseURL, token string) {
 }
 
 func (a *App) restoreSessionFromSettings() bool {
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	if len(cfg.Sessions) == 0 {
 		return false
 	}
@@ -138,7 +156,7 @@ func (a *App) restoreSessionFromSettings() bool {
 		// ensure activeUserId is set
 		if cfg.ActiveUserID == "" {
 			cfg.ActiveUserID = stored.UserID
-			a.settings.Save(cfg)
+			a.saveSettings(cfg)
 		}
 		a.log.Info("已恢复登录会话: %s", stored.Username)
 		a.syncRotator()
@@ -175,7 +193,7 @@ func (a *App) persistSession() {
 	if s == nil || s.AccessToken == "" {
 		return
 	}
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	stored := settings.StoredSession{
 		AccessToken:      s.AccessToken,
 		UserID:           s.UserInfo.ID,
@@ -197,13 +215,13 @@ func (a *App) persistSession() {
 		cfg.Sessions = append(cfg.Sessions, stored)
 	}
 	cfg.ActiveUserID = stored.UserID
-	a.settings.Save(cfg)
+	a.saveSettings(cfg)
 	a.syncRotator()
 }
 
 // syncRotator 从 settings 同步账号列表到 rotator
 func (a *App) syncRotator() {
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	accounts := make([]rotator.Account, 0, len(cfg.Sessions))
 	for _, s := range cfg.Sessions {
 		accounts = append(accounts, rotator.Account{
@@ -272,6 +290,9 @@ func (a *App) Chat(model string, messagesJson string) (string, error) {
 	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
 		return "", fmt.Errorf("消息格式错误: %v", err)
 	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("消息列表为空")
+	}
 	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
 	a.log.Info("发送消息 [%s]: %s", model, logPreview)
 	start := time.Now()
@@ -308,6 +329,9 @@ func (a *App) ChatStream(model string, messagesJson string, onChunk func(string)
 	if err := json.Unmarshal([]byte(messagesJson), &messages); err != nil {
 		return "", fmt.Errorf("消息格式错误: %v", err)
 	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("消息列表为空")
+	}
 	logPreview := truncate(fmt.Sprintf("%v", messages[0].Content), 50)
 	a.log.Info("流式发送 [%s]: %s", model, logPreview)
 	start := time.Now()
@@ -325,28 +349,36 @@ func (a *App) ChatStream(model string, messagesJson string, onChunk func(string)
 	if err != nil {
 		a.log.Error("流式 API 错误: %v", err)
 		a.monitor.Record(uid, uname, model, "app", 0, 0, durationMs, false, err.Error())
+		return full, err
 	}
 	// 流式响应不记录 token 数（只有最后才知道，但这里简化处理）
-	a.monitor.Record(uid, uname, model, "app", 0, 0, durationMs, err == nil, "")
-	return full, err
+	a.monitor.Record(uid, uname, model, "app", 0, 0, durationMs, true, "")
+	return full, nil
 }
 
 // ListConversations 返回所有对话列表
 func (a *App) ListConversations() []conversation.Conversation {
-	return a.convStore.List()
+	convs, err := a.convStore.List()
+	if err != nil {
+		a.log.Error("对话列表读取失败: %v", err)
+	}
+	return convs
 }
 
 // CreateConversation 创建一个新的空对话并返回
-func (a *App) CreateConversation() *conversation.Conversation {
-	conv := conversation.Conversation{
+func (a *App) CreateConversation() (*conversation.Conversation, error) {
+	saved, err := a.convStore.Save(conversation.Conversation{
 		Title: "新对话",
 		Messages: []conversation.Message{
 			{Role: "system", Content: "你好！我是 Agnes Client，有什么可以帮你的？"},
 		},
+	})
+	if err != nil {
+		a.log.Error("创建对话失败: %v", err)
+		return nil, err
 	}
-	a.convStore.Save(conv)
-	a.log.Info("创建对话: %s", conv.ID)
-	return &conv
+	a.log.Info("创建对话: %s", saved.ID)
+	return &saved, nil
 }
 
 // SaveConversation 保存对话（标题和消息）
@@ -355,16 +387,18 @@ func (a *App) SaveConversation(id, title, messagesJson string) (*conversation.Co
 	if err := json.Unmarshal([]byte(messagesJson), &msgs); err != nil {
 		return nil, fmt.Errorf("消息格式错误: %v", err)
 	}
-	conv := a.convStore.Get(id)
-	if conv == nil {
-		return nil, fmt.Errorf("对话 %s 不存在", id)
+	conv, err := a.convStore.Get(id)
+	if err != nil {
+		return nil, err
 	}
 	conv.Title = title
 	conv.Messages = msgs
-	if err := a.convStore.Save(*conv); err != nil {
+	saved, err := a.convStore.Save(*conv)
+	if err != nil {
+		a.log.Error("保存对话失败: %v", err)
 		return nil, err
 	}
-	return conv, nil
+	return &saved, nil
 }
 
 // DeleteConversation 删除对话
@@ -386,18 +420,19 @@ func (a *App) TogglePinConversation(id string) error {
 }
 
 func (a *App) GetSettings() *settings.Settings {
-	return a.settings.Load()
+	return a.loadSettings()
 }
 
 func (a *App) UpdateSettings(s *settings.Settings) error {
-	if err := a.settings.Save(s); err != nil {
-		a.log.Error("设置保存失败: %v", err)
+	if err := a.saveSettings(s); err != nil {
 		return err
 	}
 
+	var proxyErr error
 	if s.ProxyEnabled {
 		if err := a.proxyServer.Start(s.ProxyPort); err != nil {
 			a.log.Error("代理启动失败: %v", err)
+			proxyErr = fmt.Errorf("设置已保存，但代理启动失败: %w", err)
 		}
 	} else {
 		a.proxyServer.Stop()
@@ -413,7 +448,7 @@ func (a *App) UpdateSettings(s *settings.Settings) error {
 	}
 
 	a.log.Info("设置已更新")
-	return nil
+	return proxyErr
 }
 
 func (a *App) RunDiagnostics(customPath string) []diagnostics.CheckResult {
@@ -470,6 +505,7 @@ func (a *App) ClearLogs() {
 func (a *App) GetApiUrl() string {
 	if a.client == nil {
 		if err := a.ensureClient(); err != nil {
+			a.log.Warn("获取 API 地址失败: %v", err)
 			return ""
 		}
 	}
@@ -479,6 +515,7 @@ func (a *App) GetApiUrl() string {
 func (a *App) GetApiToken() string {
 	if a.client == nil {
 		if err := a.ensureClient(); err != nil {
+			a.log.Warn("获取 API Token 失败: %v", err)
 			return ""
 		}
 	}
@@ -490,7 +527,7 @@ func (a *App) GetApiToken() string {
 }
 
 func (a *App) GetProxyUrl() string {
-	s := a.settings.Load()
+	s := a.loadSettings()
 	return fmt.Sprintf("http://localhost:%d/v1", s.ProxyPort)
 }
 
@@ -591,7 +628,9 @@ func (a *App) StartLogin() (*LoginURLResult, error) {
 }
 
 func (a *App) CancelLogin() {
-	a.oauthManager.Cancel()
+	if err := a.oauthManager.Cancel(); err != nil {
+		a.log.Error("取消登录时关闭回调服务失败: %v", err)
+	}
 	a.log.Info("登录已取消")
 }
 
@@ -600,7 +639,7 @@ func (a *App) persistRegisteredAccount(r *register.Result) {
 	if r == nil || !r.Success || r.AccessToken == "" {
 		return
 	}
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	bff := r.BffPublicBaseURL
 	if bff == "" {
 		bff = auth.DefaultBFF
@@ -617,7 +656,9 @@ func (a *App) persistRegisteredAccount(r *register.Result) {
 	for i, existing := range cfg.Sessions {
 		if existing.UserID == stored.UserID {
 			cfg.Sessions[i] = stored
-			a.settings.Save(cfg)
+			if err := a.saveSettings(cfg); err != nil {
+				return
+			}
 			a.log.Info("自动注册账号已更新到号池: %s", r.Email)
 			return
 		}
@@ -627,13 +668,15 @@ func (a *App) persistRegisteredAccount(r *register.Result) {
 		}
 	}
 	cfg.Sessions = append(cfg.Sessions, stored)
-	a.settings.Save(cfg)
+	if err := a.saveSettings(cfg); err != nil {
+		return
+	}
 	a.log.Info("自动注册账号已保存到号池: %s (%s)", r.Email, r.Username)
 }
 
 // buildEmailProvider 从设置中构建邮箱 Provider。
-func (a *App) buildEmailProvider() email.Provider {
-	cfg := a.settings.Load()
+func (a *App) buildEmailProvider() (email.Provider, error) {
+	cfg := a.loadSettings()
 	name := cfg.EmailProvider
 	if name == "" {
 		name = "catchmail"
@@ -642,17 +685,22 @@ func (a *App) buildEmailProvider() email.Provider {
 		ProviderName: name,
 		Options:      cfg.EmailProviderConfig,
 	})
-	if err != nil {
-		a.log.Warn("[自动注册] 邮箱提供商 %q 初始化失败，回退 catchmail: %v", name, err)
-		p, _ = email.Get(email.Config{ProviderName: "catchmail"})
+	if err == nil {
+		return p, nil
 	}
-	return p
+	a.log.Warn("[自动注册] 邮箱提供商 %q 初始化失败，回退 catchmail: %v", name, err)
+
+	fallback, fallbackErr := email.Get(email.Config{ProviderName: "catchmail"})
+	if fallbackErr != nil {
+		return nil, fmt.Errorf("邮箱提供商 %q 初始化失败 (%v)，catchmail 回退也失败: %w", name, err, fallbackErr)
+	}
+	return fallback, nil
 }
 
 // AutoRegister 开始批量自动注册。
 // 注册进度通过 'auto-register-progress' 事件推送。
 // 全部完成后通过 'auto-register-done' 事件推送结果数组。
-func (a *App) AutoRegister(count int) {
+func (a *App) AutoRegister(count int) error {
 	if count < 1 {
 		count = 1
 	}
@@ -660,10 +708,15 @@ func (a *App) AutoRegister(count int) {
 		count = 20
 	}
 
+	provider, err := a.buildEmailProvider()
+	if err != nil {
+		a.log.Error("[自动注册] %v", err)
+		return err
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	a.autoRegisterCancel = cancel
 
-	provider := a.buildEmailProvider()
 	a.log.Info("[自动注册] 开始批量注册 %d 个账号，邮箱提供商: %s", count, provider.Name())
 
 	go func() {
@@ -698,11 +751,16 @@ func (a *App) AutoRegister(count int) {
 			"totalCount":   count,
 		})
 	}()
+	return nil
 }
 
 // AutoRegisterOne 快速注册单个账号（不经过批量进度）
-func (a *App) AutoRegisterOne() *register.Result {
-	provider := a.buildEmailProvider()
+func (a *App) AutoRegisterOne() (*register.Result, error) {
+	provider, err := a.buildEmailProvider()
+	if err != nil {
+		a.log.Error("[自动注册] %v", err)
+		return nil, err
+	}
 	a.log.Info("[自动注册] 快速注册，邮箱提供商: %s", provider.Name())
 	result := register.RegisterOne(context.Background(), provider, func(p register.Progress) {
 		a.log.Info("[自动注册] %s: %s", p.Step, p.Message)
@@ -716,7 +774,7 @@ func (a *App) AutoRegisterOne() *register.Result {
 	} else {
 		a.log.Error("[自动注册] 单账号注册失败: %s", result.Error)
 	}
-	return result
+	return result, nil
 }
 
 // CancelAutoRegister 取消正在进行的批量注册
@@ -759,7 +817,10 @@ func (a *App) fetchUserInfo(accessToken string) (*auth.UserInfo, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取用户信息响应失败: %w", err)
+	}
 	var ur userInfoResponse
 	if err := json.Unmarshal(raw, &ur); err != nil {
 		return nil, fmt.Errorf("解析用户信息失败: %w", err)
@@ -807,7 +868,7 @@ func (a *App) Logout() {
 	a.client = nil
 	a.proxyServer.Update("", "")
 	if userID != "" {
-		cfg := a.settings.Load()
+		cfg := a.loadSettings()
 		for i, stored := range cfg.Sessions {
 			if stored.UserID == userID {
 				cfg.Sessions = append(cfg.Sessions[:i], cfg.Sessions[i+1:]...)
@@ -821,7 +882,7 @@ func (a *App) Logout() {
 				cfg.ActiveUserID = cfg.Sessions[0].UserID
 			}
 		}
-		a.settings.Save(cfg)
+		a.saveSettings(cfg)
 	}
 	a.log.Info("已退出登录")
 }
@@ -856,7 +917,7 @@ type StoredAccountInfo struct {
 }
 
 func (a *App) ListAccounts() []StoredAccountInfo {
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	activeID := cfg.ActiveUserID
 	result := make([]StoredAccountInfo, 0, len(cfg.Sessions))
 	for _, s := range cfg.Sessions {
@@ -873,7 +934,7 @@ func (a *App) ListAccounts() []StoredAccountInfo {
 }
 
 func (a *App) SwitchAccount(userID string) (*SessionInfo, error) {
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	for _, stored := range cfg.Sessions {
 		if stored.UserID == userID {
 			if stored.AccessToken == "" {
@@ -895,7 +956,9 @@ func (a *App) SwitchAccount(userID string) (*SessionInfo, error) {
 			a.authManager.SetSession(as)
 			a.initClient(a.authManager.GetBFFURL(), stored.AccessToken)
 			cfg.ActiveUserID = stored.UserID
-			a.settings.Save(cfg)
+			if err := a.saveSettings(cfg); err != nil {
+				return nil, err
+			}
 			a.syncRotator()
 			a.log.Info("已切换到账号: %s", stored.Username)
 			return &SessionInfo{
@@ -910,7 +973,7 @@ func (a *App) SwitchAccount(userID string) (*SessionInfo, error) {
 }
 
 func (a *App) RemoveAccount(userID string) error {
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	for i, stored := range cfg.Sessions {
 		if stored.UserID == userID {
 			cfg.Sessions = append(cfg.Sessions[:i], cfg.Sessions[i+1:]...)
@@ -920,18 +983,23 @@ func (a *App) RemoveAccount(userID string) error {
 					cfg.ActiveUserID = cfg.Sessions[0].UserID
 				}
 			}
-			a.settings.Save(cfg)
+			if err := a.saveSettings(cfg); err != nil {
+				return err
+			}
 			a.syncRotator()
 			a.log.Info("已删除账号: %s", stored.Username)
 
 			// if removed the active account, clear runtime state
-			if stored.UserID == a.authManager.GetSession().UserInfo.ID {
+			active := a.authManager.GetSession()
+			if active != nil && stored.UserID == active.UserInfo.ID {
 				a.authManager.ClearSession()
 				a.client = nil
 				a.proxyServer.Update("", "")
 				// try to activate next account
 				if cfg.ActiveUserID != "" {
-					a.SwitchAccount(cfg.ActiveUserID)
+					if _, err := a.SwitchAccount(cfg.ActiveUserID); err != nil {
+						a.log.Error("切换到下一个账号失败: %v", err)
+					}
 				}
 			}
 			return nil
@@ -966,7 +1034,7 @@ func (a *App) GetCreditsBalance() (*api.CreditsInfo, error) {
 
 func (a *App) GetAccountCredits(userID string) (*api.CreditsInfo, error) {
 	a.log.Info("[额度] 查询账号 %s 的额度...", userID)
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	for _, stored := range cfg.Sessions {
 		if stored.UserID == userID {
 			if stored.AccessToken == "" {
@@ -1038,7 +1106,7 @@ type AccountCredits struct {
 
 func (a *App) GetAllAccountsCredits() []AccountCredits {
 	a.log.Info("[额度] 批量查询所有账号额度...")
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	results := make([]AccountCredits, 0, len(cfg.Sessions))
 	for _, stored := range cfg.Sessions {
 		ac := AccountCredits{
@@ -1139,11 +1207,13 @@ func (a *App) GetAutoSwitchStatus() AutoSwitchStatus {
 }
 
 // SetAutoSwitchConfig 设置自动切换配置
-func (a *App) SetAutoSwitchConfig(enabled bool, threshold float64) {
-	cfg := a.settings.Load()
+func (a *App) SetAutoSwitchConfig(enabled bool, threshold float64) error {
+	cfg := a.loadSettings()
 	cfg.AutoSwitchEnabled = enabled
 	cfg.AutoSwitchThreshold = threshold
-	a.settings.Save(cfg)
+	if err := a.saveSettings(cfg); err != nil {
+		return err
+	}
 
 	a.rotator.SetEnabled(enabled)
 	a.rotator.SetThreshold(threshold)
@@ -1157,6 +1227,7 @@ func (a *App) SetAutoSwitchConfig(enabled bool, threshold float64) {
 	}
 
 	wailsRuntime.EventsEmit(a.ctx, "auto-switch-status", a.GetAutoSwitchStatus())
+	return nil
 }
 
 // startAutoSwitchPoll 启动自动切换轮询
@@ -1198,7 +1269,7 @@ func (a *App) autoSwitchPollOnce() {
 		return
 	}
 
-	cfg := a.settings.Load()
+	cfg := a.loadSettings()
 	if len(cfg.Sessions) <= 1 {
 		return
 	}
@@ -1282,7 +1353,7 @@ func (a *App) autoSwitchPollOnce() {
 			a.authManager.SetSession(as)
 			a.initClient(a.authManager.GetBFFURL(), stored.AccessToken)
 			cfg.ActiveUserID = stored.UserID
-			a.settings.Save(cfg)
+			a.saveSettings(cfg)
 			break
 		}
 	}

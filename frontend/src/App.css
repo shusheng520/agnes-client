@@ -867,6 +867,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
     line-height: 1.5;
 }
 
+.conv-error {
+    color: var(--danger);
+    padding: 8px 10px;
+    text-align: left;
+    word-break: break-word;
+}
+
 .conv-item {
     display: flex;
     align-items: center;
