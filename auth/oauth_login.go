@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"net/http"
@@ -8,6 +10,16 @@ import (
 	"sync"
 	"time"
 )
+
+// NewState 生成密码学随机的 OAuth state（防 CSRF / 回调注入）。
+func NewState() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand 失败时不应继续登录流程
+		panic("failed to generate OAuth state: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
 
 const (
 	CallbackPort = 58969
@@ -49,7 +61,7 @@ func (m *OAuthLoginManager) Stop() error {
 
 func (m *OAuthLoginManager) GetLoginURL(state string, authManager *Manager) (string, string) {
 	if state == "" {
-		state = fmt.Sprintf("%x", time.Now().UnixNano())
+		state = NewState()
 	}
 	return authManager.BuildLoginURL(state), state
 }
@@ -78,7 +90,7 @@ func (m *OAuthLoginManager) StartPolling() {
 		for range ticker.C {
 			url, err := CheckCallbackSignal()
 			if err == nil && url != "" {
-				fmt.Printf("[OAuth] 收到信号文件回调: %s\n", url[:min(50, len(url))])
+				fmt.Printf("[OAuth] 收到信号文件回调: %s\n", RedactCallbackURL(url))
 				m.HandleCallbackURL(url)
 			}
 		}

@@ -47,7 +47,7 @@ type Manager struct {
 
 func NewManager() *Manager {
 	cfgDir := filepath.Join(os.Getenv("APPDATA"), "AgnesClient")
-	os.MkdirAll(cfgDir, 0755)
+	os.MkdirAll(cfgDir, 0700)
 	return &Manager{
 		path:  filepath.Join(cfgDir, "settings.json"),
 		cache: Default(),
@@ -82,5 +82,6 @@ func (m *Manager) Save(s *Settings) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.path, data, 0644)
+	// 文件内含账号 access token，仅当前用户可读写
+	return os.WriteFile(m.path, data, 0600)
 }

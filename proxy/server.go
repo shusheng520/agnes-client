@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -50,12 +52,16 @@ func (s *Server) Start(port int) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/", s.handleRequest)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopback(r.RemoteAddr) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
 
 	s.srv = &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
+		Addr:    fmt.Sprintf("127.0.0.1:%d", port),
 		Handler: mux,
 	}
 
@@ -95,19 +101,35 @@ func (s *Server) IsRunning() bool {
 	return s.running
 }
 
+// isLoopback 判断请求是否来自本机。
+func isLoopback(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
-	if s.baseURL == "" || s.token == "" {
+	if !isLoopback(r.RemoteAddr) {
+		http.Error(w, `{"error":"forbidden: local requests only"}`, http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	baseURL, token := s.baseURL, s.token
+	s.mu.Unlock()
+
+	if baseURL == "" || token == "" {
 		http.Error(w, `{"error":"proxy not ready: no credentials"}`, http.StatusBadGateway)
 		return
 	}
 
-	targetPath := strings.TrimPrefix(r.URL.Path, "/v1")
-	if !strings.HasPrefix(targetPath, "/") {
-		targetPath = "/" + targetPath
-	}
-	targetURL := s.baseURL + targetPath
+	targetPath := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/v1"))
+	targetURL := baseURL + targetPath
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
@@ -123,13 +145,14 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	outReq.Header = r.Header.Clone()
-	outReq.Header.Set("Authorization", "Bearer "+s.token)
+	outReq.Header.Set("Authorization", "Bearer "+token)
 	outReq.Header.Del("Host")
+	outReq.Header.Del("Cookie")
 
 	resp, err := http.DefaultTransport.RoundTrip(outReq)
 	if err != nil {
 		s.log.Error("代理转发失败 [%s]: %v", targetURL, err)
-		http.Error(w, fmt.Sprintf(`{"error":"upstream error: %s"}`, err.Error()), http.StatusBadGateway)
+		http.Error(w, `{"error":"upstream error"}`, http.StatusBadGateway)
 		if s.OnRequest != nil {
 			s.OnRequest(r.Method, targetPath, http.StatusBadGateway, time.Since(start).Milliseconds())
 		}

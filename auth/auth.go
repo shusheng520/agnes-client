@@ -25,7 +25,7 @@ const (
 var debugLogFile = filepath.Join(os.TempDir(), "agnes-client-debug.log")
 
 func debugLog(msg string) {
-	f, err := os.OpenFile(debugLogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(debugLogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return
 	}
@@ -132,7 +132,7 @@ func (m *Manager) ExchangeCode(code, state string) (*Session, error) {
 
 	payload, _ := json.Marshal(body)
 	exchangeURL := bff + ExchangePath
-	debugLog(fmt.Sprintf("ExchangeCode: POST %s, body=%s", exchangeURL, string(payload)))
+	debugLog(fmt.Sprintf("ExchangeCode: POST %s", exchangeURL))
 	resp, err := http.Post(exchangeURL, "application/json", strings.NewReader(string(payload)))
 	if err != nil {
 		debugLog(fmt.Sprintf("ExchangeCode: HTTP error: %v", err))
@@ -141,7 +141,7 @@ func (m *Manager) ExchangeCode(code, state string) (*Session, error) {
 	defer resp.Body.Close()
 
 	raw, _ := io.ReadAll(resp.Body)
-	debugLog(fmt.Sprintf("ExchangeCode: HTTP %d, response=%s", resp.StatusCode, string(raw[:min(500, len(raw))])))
+	debugLog(fmt.Sprintf("ExchangeCode: HTTP %d", resp.StatusCode))
 	var xr exchangeResponse
 	if err := json.Unmarshal(raw, &xr); err != nil {
 		debugLog(fmt.Sprintf("ExchangeCode: JSON parse error: %v", err))

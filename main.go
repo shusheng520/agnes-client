@@ -21,7 +21,7 @@ import (
 var logFile string
 
 func debugLog(msg string) {
-	f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return
 	}
@@ -46,10 +46,9 @@ func main() {
 	protocolArg := ""
 	if len(os.Args) > 1 {
 		arg := os.Args[1]
-		debugLog(fmt.Sprintf("os.Args[1] = %q", arg))
 		if strings.HasPrefix(arg, auth.ProtocolScheme+"://") {
 			protocolArg = arg
-			debugLog(fmt.Sprintf("Protocol callback detected: %s", protocolArg))
+			debugLog(fmt.Sprintf("Protocol callback detected: %s", auth.RedactCallbackURL(protocolArg)))
 		}
 	}
 
@@ -75,7 +74,7 @@ func main() {
 		}
 		debugLog("No lock file - first instance, starting normally")
 	}
-	os.WriteFile(lockFile, []byte("1"), 0644)
+	os.WriteFile(lockFile, []byte("1"), 0600)
 	defer os.Remove(lockFile)
 
 	app := NewApp()
@@ -122,7 +121,7 @@ func main() {
 
 			// Start TCP server to receive callbacks from other instances
 			auth.StartTCPServer(func(url string) {
-				debugLog(fmt.Sprintf("TCP callback received: %s", url))
+				debugLog(fmt.Sprintf("TCP callback received: %s", auth.RedactCallbackURL(url)))
 				app.oauthManager.HandleCallbackURL(url)
 				debugLog("HandleCallbackURL called")
 			})
@@ -133,7 +132,7 @@ func main() {
 
 			// Handle protocol callback from command-line argument
 			if protocolArg != "" {
-				debugLog(fmt.Sprintf("Processing protocol arg in OnStartup: %s", protocolArg))
+				debugLog(fmt.Sprintf("Processing protocol arg in OnStartup: %s", auth.RedactCallbackURL(protocolArg)))
 				go func() {
 					time.Sleep(500 * time.Millisecond)
 					debugLog("Calling HandleCallbackURL for protocol arg")
